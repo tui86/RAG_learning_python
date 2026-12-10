@@ -31,6 +31,11 @@ class LocalTranslator:
 
     @torch.inference_mode()
     def translate(self, text: str) -> str:
+        '''Dịch văn bản từ Tiếng Việt sang Tiếng Anh sử dụng mô hình dịch cục bộ.
+        Args:
+            text: Văn bản Tiếng Việt cần dịch sang Tiếng Anh.
+        Returns:
+            Dịch văn bản sang Tiếng Anh. Nếu có lỗi, trả về chuỗi rỗng.'''
         if not isinstance(text, str):
             raise TypeError("text must be a string")
 
@@ -78,7 +83,10 @@ class QueryGenerator:
         self.current_user_id = None
 
     def _start_chat_history(self, session_id: str = None):
-        """Bắt đầu một phiên chat mới hoặc tiếp tục phiên cũ"""        
+        """Bắt đầu một phiên chat mới hoặc tiếp tục phiên cũ
+        Args:
+            session_id (str): ID của phiên chat hiện tại. Nếu không được cung cấp, sẽ tạo một phiên mới.
+        """        
         if session_id:
             self.current_session_id = session_id
             logger.info(f"Tiếp tục phiên chat: {session_id} User: {self.current_user_id}")
@@ -86,6 +94,11 @@ class QueryGenerator:
             self.current_session_id = self.history_chat.create_new_session(user_id=self.current_user_id)
 
     def _translate_question(self, question: str) -> str:
+        '''Dịch câu hỏi từ Tiếng Việt sang Tiếng Anh. Nếu có lỗi, trả về câu hỏi gốc.
+        Args:
+            question: Câu hỏi Tiếng Việt cần dịch sang Tiếng Anh.
+        Returns:
+            Câu hỏi đã được dịch sang Tiếng Anh. Nếu có lỗi, trả về câu hỏi gốc.'''
         try:
             print(f"Translating question: {question}")
             translated_question = self.translator.translate(question)
@@ -96,7 +109,11 @@ class QueryGenerator:
             return question
 
     def _get_standalone_query(self, question: str) -> str:
-        '''Tạo câu hỏi độc lập từ câu hỏi mới và lịch sử trò chuyện hiện tại.'''
+        '''Tạo câu hỏi độc lập từ câu hỏi mới và lịch sử trò chuyện hiện tại.
+        Args:
+            question: Câu hỏi mới từ người dùng.
+        Returns:
+            Câu hỏi độc lập đã được tạo ra. Nếu không thể tạo, trả về câu hỏi gốc.'''
         if not self.current_session_id:
             return self._translate_question(question)
 
@@ -139,7 +156,12 @@ Câu hỏi độc lập:"""
             return self._translate_question(question)
 
     def generate_answer(self, question: str, context: str) -> str:
-        '''Tạo câu trả lời dựa trên câu hỏi và ngữ cảnh, đồng thời lưu lịch sử trò chuyện.'''
+        '''Tạo câu trả lời dựa trên câu hỏi và ngữ cảnh, đồng thời lưu lịch sử trò chuyện.
+        Args:
+            question: Câu hỏi từ người dùng.
+            context: Ngữ cảnh liên quan đến câu hỏi, có thể là tóm tắt tri thức hoặc thông tin từ tài liệu.
+        Returns:
+            Câu trả lời được tạo ra. Nếu có lỗi, trả về thông báo lỗi.'''
         prompt = f"""Bạn là một trợ lý làm việc nghiêm ngặt và chú trọng việc trích dẫn nguồn cho một cơ sở tri thức nội bộ.
 
 CÁC QUY TẮC:
@@ -172,27 +194,75 @@ Trả lời:"""
             return "Tôi không thể tạo câu trả lời lúc này."
 
     def extract_triplets_from_chunk(self, chunk_text: str) -> list[dict]:
-        """Dùng LLM để rút trích các cặp (Subject - Predicate - Object) từ đoạn văn."""
-        promt = f"""You are an expert in Knowledge Graph Extraction.
-        Task: Extract entities and relationships from the text below.
-        STRICT RULES:
-        1. Return the output in JSON or CSV format: [Source, Relation, Target].
-        2. DO NOT use Chinese or foreign languages. All Relations must be written in UPPERCASE ENGLISH (e.g., HAS_PART, IS_ABOUT, USES).
-        3. DO NOT include conversational phrases such as "Here is..." or "Sorry...". If no valid entities are found, return an empty array [].
-        4. Convert all words to their base forms and use only the simple present tense for the sentences.
-            OUTPUT FORMAT (Valid JSON Array structure, no introductory text, no markdown blocks, use only english):
-            [
-            {{"source": "Sparse Matrix", "relation": "IS_A_TYPE_OF", "target": "Matrix"}},
-            {{"source": "CSR Method", "relation": "STORES", "target": "Non-zero Values"}}
-            ]
+        """Dùng LLM để rút trích các cặp (Subject - Predicate - Object) từ đoạn văn.
+        Args:
+            chunk_text: Đoạn văn bản cần trích xuất các cặp quan hệ.
+        Returns:
+            Danh sách các cặp quan hệ dưới dạng dict với các trường 'source', 'relation', và 'target'. Nếu không tìm thấy, trả về danh sách rỗng."""
+        promt = f"""You are an information extraction system that builds knowledge graphs from supplied text.
 
-            TEXT:
-            {chunk_text}
+Extract meaningful entities and explicitly supported relationships from the text.
 
-            JSON ARRAY:"""
+Return ONLY one valid JSON object with exactly this structure:
+
+{
+  "entities": [
+    {
+      "name": "...",
+      "type": "concept",
+      "aliases": []
+    }
+  ],
+  "relations": [
+    {
+      "source": "...",
+      "relation": "UPPER_SNAKE_CASE",
+      "target": "...",
+      "evidence": "..."
+    }
+  ]
+}
+
+### 1. Entity extraction
+
+- Extract only meaningful entities that represent concepts, technical terms, libraries, algorithms, mathematical objects, data structures, classes, functions, or other important knowledge.
+- Do not extract ordinary words, incidental variable names, temporary values, filenames, file paths, line numbers, page numbers, or citation markers as entities.
+- Do not treat every identifier in a code example as an entity. Extract a function, class, or variable only when it has a meaningful role in explaining the technical content.
+- Entity names must be concise, canonical, and preserve their original technical meaning.
+- Represent the same entity using exactly one canonical name throughout the output.
+- Each entity must appear only once in the entities list.
+- Use aliases only for genuine alternative names, abbreviations, or equivalent terminology.
+- Do not use aliases to store repeated occurrences or source locations.
+
+### 2. Relation extraction
+
+- Extract only relationships explicitly supported by the supplied text.
+- Do not infer relationships from general knowledge or assumptions.
+- Both source and target must refer to entities present in the entities list.
+- Use concise, uppercase English snake_case relation names, such as IS_A_TYPE_OF, HAS_PROPERTY, USES, DEFINED_AS, IMPLEMENTS, and PART_OF.
+- Do not create duplicate relationships.
+- Each relation must have a short, verbatim evidence quote from the supplied text.
+- Keep evidence concise and directly relevant to the relationship.
+
+### 3. Output constraints
+
+- Return each unique entity and relationship only once.
+- Do not repeat entities or relations to fill the output.
+- Do not generate explanations, comments, Markdown, or text outside the JSON object.
+- Do not invent entities, aliases, or relationships.
+- If no meaningful entities or relationships are found, return empty lists.
+- Ensure the JSON is complete, syntactically valid, and contains no trailing commas.
+JSON: """
 
         try:
-            response = ollama.chat(model='qwen2.5', messages=[{'role': 'user', 'content': promt}])
+            response = ollama.chat(model='qwen2.5', messages=[{'role': 'user', 'content': promt}], format="json",
+            options={
+                    "temperature": 0,
+                    "num_ctx": 8192,
+                    "num_predict": 4096,
+                    "repeat_penalty": 1.15,
+                    "repeat_last_n": 128,
+            },)
 
             response_text = response.message.content.strip()
             print(f"response_text: {response_text}")
@@ -214,7 +284,11 @@ Trả lời:"""
             return []
 
     def summary_nodes(self, edges_text: str) -> str:
-        '''Tóm tắt nội dung section cùng các mối quan hệ đã trích xuất.'''
+        '''Tóm tắt nội dung section cùng các mối quan hệ đã trích xuất.
+        Args:
+            edges_text: Chuỗi chứa các mối quan hệ giữa các nodes trong section.
+        Returns:
+            Chuỗi tóm tắt nội dung section. Nếu không thể tóm tắt, trả về chuỗi rỗng.'''
         promt = f"""
         You are a professional data analysis AI. Synthesize the following section content and relationships into a concise paragraph.
 
@@ -238,7 +312,12 @@ Trả lời:"""
         return ''
 
     def graph_search_answer(self, question: str, summaries_text: str) -> str:
-        '''Tạo câu trả lời tổng hợp dựa trên các tóm tắt tri thức từ toàn bộ cuốn sách.'''
+        '''Tạo câu trả lời tổng hợp dựa trên các tóm tắt tri thức từ toàn bộ cuốn sách.
+        Args:
+            question: Câu hỏi tổng quan từ người dùng.
+            summaries_text: Chuỗi chứa các tóm tắt tri thức từ các cụm tri thức trong sách.
+        Returns:
+            Câu trả lời tổng hợp được tạo ra. Nếu có lỗi, trả về thông báo lỗi.'''
 
         prompt = f"""Bạn là một trợ lý AI chuyên tóm tắt và tổng hợp tri thức cấp độ toàn cục (Global Summary).
         Dựa trên Tóm tắt của các Cụm Tri thức trích xuất từ toàn bộ cuốn sách, hãy trả lời câu hỏi của người dùng một cách bao quát, cấu trúc và chi tiết nhất.

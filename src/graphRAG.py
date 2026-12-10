@@ -46,11 +46,21 @@ class GraphRAGManager:
 
     @staticmethod
     def _stable_id(*parts: str) -> str:
+        """Tạo một ID ổn định bằng cách băm các phần tử đầu vào.
+        Args:
+            *parts: Các phần tử chuỗi để tạo ID.
+        Returns:
+            str: ID ổn định được tạo ra từ các phần tử đầu vào.
+        """
         return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _create_elements(tx, graph_data):
-        ''' Tạo các nút và quan hệ trong Neo4j dựa trên dữ liệu đồ thị tri thức đã được chuẩn bị.'''
+        ''' Tạo các nút và quan hệ trong Neo4j dựa trên dữ liệu đồ thị tri thức đã được chuẩn bị.
+        Args:
+            tx: Transaction object để thực hiện các truy vấn Neo4j.
+            graph_data: Dữ liệu đồ thị tri thức đã được chuẩn bị, bao gồm các nút và quan hệ.
+        '''
 
         # Tạo các nút Book
         tx.run('''
@@ -150,7 +160,12 @@ class GraphRAGManager:
 
     @staticmethod
     def _create_section_summary(tx, section_id, summary):
-        '''Tạo nút Summary và quan hệ HAS_SUMMARY giữa Section và Summary.'''
+        '''Tạo nút Summary và quan hệ HAS_SUMMARY giữa Section và Summary.
+        Args:
+            tx: Transaction object để thực hiện các truy vấn Neo4j.
+            section_id: ID của Section mà Summary thuộc về.
+            summary: Dict chứa thông tin Summary, bao gồm 'summary_id', 'text', và 'model_version'.
+        '''
         tx.run('''
             MATCH (section:Section {section_id: $section_id})
             MERGE (summary:Summary {summary_id: $summary.summary_id})
@@ -255,7 +270,11 @@ class GraphRAGManager:
 
 
     def get_context_from_neo4j(self, extracted_entities: list[str]) -> str:
-        """Truy vấn Neo4j để lấy ngữ cảnh dựa trên các thực thể đã trích xuất."""
+        """Truy vấn Neo4j để lấy ngữ cảnh dựa trên các thực thể đã trích xuất.
+        Args:
+            extracted_entities (list[str]): Danh sách các thực thể đã trích xuất từ câu hỏi.
+        Returns:
+            context_blocks (str): Ngữ cảnh được tạo ra từ các thực thể và quan hệ liên quan trong Neo4j."""
         normalized_entities = self._normalize_text(extracted_entities)
         
         query = """MATCH (e:Entity) WHERE toLower(e.name) IN [x IN $entity_list | toLower(x)]
@@ -289,8 +308,10 @@ class GraphRAGManager:
     def generator_extracted_entities(self, question: str):
         '''Trích xuất các thực thể từ câu hỏi của người dùng.
            Sử dụng mô hình GLiNER để nhận diện các thực thể trong câu hỏi.
+        Args:
            question: str - Câu hỏi của người dùng.
-           return: list[str] - Danh sách các thực thể đã trích xuất.'''
+        return: 
+            list[str] - Danh sách các thực thể đã trích xuất.'''
         labels = [
     "concept",
     "mathematical object",
@@ -311,8 +332,9 @@ class GraphRAGManager:
 
     def build_knowledge_graph(self, chunks: list[str | dict], sources: list[str]):
         """Xây dựng đồ thị tri thức từ các chunks và lưu vào Neo4j.
+        Args:
            chunks: list[str | dict] - Danh sách các chunks văn bản hoặc dict chứa thông tin chunk.
-           return: None
+           sources: list[str] - Danh sách các nguồn tương ứng với từng chunk.
         """
         if not chunks:
             logger.warning("Không có chunks để xây dựng đồ thị tri thức.")
@@ -513,8 +535,10 @@ class GraphRAGManager:
     
     def global_search_answer(self, question: str) -> tuple[str, str]:
         """Trả lời các câu hỏi tóm tắt toàn bộ tài liệu dựa trên các Community Summaries.
+        Args:
            question: str - Câu hỏi của người dùng.
-           return: tuple[str, str] - Câu trả lời và ngữ cảnh liên quan."""
+        return: 
+            tuple[str, str] - Câu trả lời và ngữ cảnh liên quan."""
         extracted_entities = self.generator_extracted_entities(question)
         context = self.get_context_from_neo4j(extracted_entities)
         answer = self.generator.generate_answer(question, context)

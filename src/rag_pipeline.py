@@ -10,6 +10,8 @@ from .retriever import HybridRetriever
 from .text_splitter import TextSplitter
 from .graphRAG import GraphRAGManager
 
+from . import cleanbook
+
 GLOBAL_KEYWORDS = ["tóm tắt", "chủ đề chính", "tổng quan", "toàn bộ", "xuyên suốt", "cấu trúc cuốn sách"]
 
 class RAG_System:
@@ -26,20 +28,26 @@ class RAG_System:
         self.chunks_file = self.data_dir / "chunks.pkl"
 
     def ingest_documents(self, folder_path: str | None = None, create_knowledge_graph: bool = False) -> None:
-        '''Thêm tài liệu vào hệ thống RAG, bao gồm đọc PDF, tách văn bản, xây dựng chỉ mục và (tùy chọn) xây dựng đồ thị tri thức.'''
+        '''Thêm tài liệu vào hệ thống RAG, bao gồm đọc PDF, tách văn bản, xây dựng chỉ mục và (tùy chọn) xây dựng đồ thị tri thức.
+        Args:
+            folder_path: str | None - Đường dẫn đến thư mục chứa các file PDF. Nếu None, sử dụng thư mục mặc định.
+            create_knowledge_graph: bool - Nếu True, xây dựng đồ thị tri thức từ các chunks đã tách. Mặc định là False.
+            '''
         if self.chunks_file.exists():
+            logger.info(f"tồn tại chunk file, sử dụng file này.")
             loader = self.loader if folder_path is None else ReadData(folder_path)
             self.retriever.build_index_with_chunks_file(str(self.chunks_file))
             logger.info(f"Đã nạp chunks từ file {self.chunks_file} vào Chroma DB")
-            markdown_texts, markdown_names = loader.read_pdf_as_markdown()
-            chunks, sources = self.text_splitter.split_markdown(markdown_texts, markdown_names, self.graphRAG)
+            texts, names = loader.read_pdf_as_markdown()
+            texts = [cleanbook.clean_markdown(text, name) for text, name in zip(texts, names)]
+            chunks, sources = self.text_splitter.split_markdown(texts, names, self.graphRAG)
         else:
             loader = self.loader if folder_path is None else ReadData(folder_path)
-            texts, names = loader.read_pdf()
+            texts, names = loader.read_pdf_as_markdown()
+            texts = [cleanbook.clean_markdown(text, name) for text, name in zip(texts, names)]
             chunks, sources = self.text_splitter.split_texts(texts, names)
             self.retriever.build_index(chunks, sources)
-            markdown_texts, markdown_names = loader.read_pdf_as_markdown()
-            chunks, sources = self.text_splitter.split_markdown(markdown_texts, markdown_names, self.graphRAG)
+            chunks, sources = self.text_splitter.split_markdown(texts, names, self.graphRAG, split_book=True)
         if create_knowledge_graph:
             self.graphRAG.build_knowledge_graph(chunks, sources)
         logger.info("Đã ingest tài liệu vào hệ thống RAG")

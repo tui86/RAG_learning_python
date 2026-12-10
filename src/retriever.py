@@ -96,9 +96,14 @@ class HybridRetriever:
 
     def select_by_largest_gap(self, scored_results: List[Tuple], k_min: int, final_top_k:int , min_gap: float = 0.08):
         """
-        scored_results: danh sách (score, chunk, metadata),
-                        đã sắp xếp theo score giảm dần.
-        min_gap: khoảng cách tối thiểu để xem là điểm gãy đáng kể.
+        Lọc các chunks dựa trên phương pháp percentile-based selection.
+        Args:
+            scored_results: Danh sách các tuples (score, chunk_text, metadata) đã được sắp xếp theo score giảm dần.
+            k_min: Số lượng chunks tối thiểu để trả về.
+            final_top_k: Số lượng chunks tối đa để trả về.
+            min_gap: Ngưỡng khoảng cách lớn nhất giữa các điểm số liên tiếp để xác định điểm cắt.
+        Returns:
+            Danh sách các tuples (score, chunk_text, metadata) đã được lọc dựa trên khoảng cách lớn nhất.
         """
         if not scored_results:
             return []
@@ -128,7 +133,11 @@ class HybridRetriever:
         return candidates[:keep_count]
 
     def build_index(self, chunks: List[str], sources: List[str]) -> None:
-        '''Xây dựng chỉ mục vector từ các chunks và lưu vào Chroma DB, đồng thời cập nhật cache BM25.'''
+        '''Xây dựng chỉ mục vector từ các chunks và lưu vào Chroma DB, đồng thời cập nhật cache BM25.
+        Args:
+            chunks: Danh sách các chunks văn bản.
+            sources: Danh sách các nguồn tương ứng với từng chunk.
+        '''
 
         existing_ids = set(self.collection.get()["ids"]) if self.collection.count() > 0 else set()
         ids: List[str] = []
@@ -172,7 +181,9 @@ class HybridRetriever:
             logger.info("Đã lưu trữ chunks vào Chroma DB")
 
     def build_index_with_chunks_file(self, chunks_file: str) -> None:
-        '''Xây dựng chỉ mục vector từ file pickle chứa chunks và sources.'''
+        '''Xây dựng chỉ mục vector từ file pickle chứa chunks và sources.
+        Args:
+            chunks_file: Đường dẫn đến file pickle chứa dữ liệu chunks và sources.'''
         if not os.path.exists(chunks_file):
             raise FileNotFoundError(f"File {chunks_file} không tồn tại.")
         with open(chunks_file, "rb") as f:

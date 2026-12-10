@@ -235,7 +235,11 @@ python -m unittest discover -s tests -p "test_*.py"
 
                 Decorator: [] 
 
-                Mô tả hàm: Tạo một phiên chat (session) mới và trả về session_id. 
+                Mô tả hàm: Tạo một phiên chat (session) mới và trả về session_id.
+Args:
+    user_id (str): ID của người dùng tạo phiên chat. Mặc định là 'default_user' nếu không được cung cấp.
+Returns:
+    session_id (str): session_id của phiên chat mới được tạo. 
 
                 Chỉ đọc: False 
 #### Tên hàm: add_message 
@@ -243,7 +247,11 @@ python -m unittest discover -s tests -p "test_*.py"
                 Decorator: [] 
 
                 Mô tả hàm: Thêm một tin nhắn (của 'user' hoặc 'model') vào một phiên chat đã tồn tại.
-Sử dụng toán tử $push của MongoDB để chỉ cập nhật mảng 'messages', không ghi đè toàn bộ document. 
+Sử dụng toán tử $push của MongoDB để chỉ cập nhật mảng 'messages', không ghi đè toàn bộ document.
+Args:
+    session_id (str): ID của phiên chat cần thêm tin nhắn.
+    role (str): Vai trò của người gửi tin nhắn ('user' hoặc 'model').
+    text (str): Nội dung tin nhắn. 
 
                 Chỉ đọc: False 
 #### Tên hàm: get_chat_history 
@@ -251,14 +259,21 @@ Sử dụng toán tử $push của MongoDB để chỉ cập nhật mảng 'mess
                 Decorator: [] 
 
                 Mô tả hàm: Truy xuất lịch sử chat của một phiên (session_id).
-Trả về `limit` tin nhắn gần nhất để nạp vào Context Window của LLM. 
+Trả về `limit` tin nhắn gần nhất để nạp vào Context Window của LLM.
+Args:
+    session_id (str): ID của phiên chat cần truy xuất.
+    limit (int): Số lượng tin nhắn gần nhất cần lấy. Mặc định là 10.
+Returns:
+    sessions (list): Danh sách các tin nhắn gần nhất, mỗi tin nhắn là một dict với các trường 'role', 'text', và 'timestamp'. 
 
                 Chỉ đọc: False 
 #### Tên hàm: get_all_sessions 
 
                 Decorator: [] 
 
-                Mô tả hàm: Lấy danh sách các phiên chat của một user để hiển thị trên UI (như sidebar của ChatGPT) 
+                Mô tả hàm: Lấy danh sách các phiên chat của một user để hiển thị trên UI (như sidebar của ChatGPT)
+
+user_id: ID của người dùng cần truy xuất các phiên chat. 
 
                 Chỉ đọc: False 
 ## Tên file: rag_project/legacy/graphRAG.py 
@@ -394,21 +409,28 @@ Trả về `limit` tin nhắn gần nhất để nạp vào Context Window của
 
                 Decorator: [] 
 
-                Mô tả hàm: Ghi text đã đọc ra thư mục txt để tiện tra cứu. 
+                Mô tả hàm: Ghi text đã đọc ra thư mục txt để tiện tra cứu.
+Args:
+    output_folder (str): Thư mục đầu ra để lưu các file txt. 
 
                 Chỉ đọc: False 
 #### Tên hàm: write_text_to_markdown 
 
                 Decorator: [] 
 
-                Mô tả hàm: Chuyển đổi tất cả file txt trong thư mục đầu vào sang định dạng markdown và lưu vào thư mục đầu ra. 
+                Mô tả hàm: Chuyển đổi tất cả file txt trong thư mục đầu vào sang định dạng markdown và lưu vào thư mục đầu ra.
+Args:
+    input_folder (str): Thư mục đầu vào chứa các file txt.
+    output_folder (str): Thư mục đầu ra để lưu các file markdown. 
 
                 Chỉ đọc: False 
 #### Tên hàm: read_out_text 
 
                 Decorator: [] 
 
-                Mô tả hàm: Đọc tất cả file txt trong thư mục đầu ra và trả về nội dung và tên file. 
+                Mô tả hàm: Đọc tất cả file txt trong thư mục đầu ra và trả về nội dung và tên file.
+Args:
+    folder_out_path (str): Thư mục đầu ra chứa các file txt. Nếu không được cung cấp, sẽ sử dụng self.folder_out_path. 
 
                 Chỉ đọc: False 
 ## Tên file: rag_project/src/generator.py 
@@ -440,7 +462,11 @@ Trả về `limit` tin nhắn gần nhất để nạp vào Context Window của
 
                 Decorator: [] 
 
-                Mô tả hàm: None 
+                Mô tả hàm: Dịch văn bản từ Tiếng Việt sang Tiếng Anh sử dụng mô hình dịch cục bộ.
+Args:
+    text: Văn bản Tiếng Việt cần dịch sang Tiếng Anh.
+Returns:
+    Dịch văn bản sang Tiếng Anh. Nếu có lỗi, trả về chuỗi rỗng. 
 
                 Chỉ đọc: False 
 ### Tên Lớp: QueryGenerator 
@@ -463,49 +489,77 @@ Trả về `limit` tin nhắn gần nhất để nạp vào Context Window của
 
                 Decorator: [] 
 
-                Mô tả hàm: Bắt đầu một phiên chat mới hoặc tiếp tục phiên cũ 
+                Mô tả hàm: Bắt đầu một phiên chat mới hoặc tiếp tục phiên cũ
+Args:
+    session_id (str): ID của phiên chat hiện tại. Nếu không được cung cấp, sẽ tạo một phiên mới. 
 
                 Chỉ đọc: False 
 #### Tên hàm: _translate_question 
 
                 Decorator: [] 
 
-                Mô tả hàm: None 
+                Mô tả hàm: Dịch câu hỏi từ Tiếng Việt sang Tiếng Anh. Nếu có lỗi, trả về câu hỏi gốc.
+Args:
+    question: Câu hỏi Tiếng Việt cần dịch sang Tiếng Anh.
+Returns:
+    Câu hỏi đã được dịch sang Tiếng Anh. Nếu có lỗi, trả về câu hỏi gốc. 
 
                 Chỉ đọc: False 
 #### Tên hàm: _get_standalone_query 
 
                 Decorator: [] 
 
-                Mô tả hàm: Tạo câu hỏi độc lập từ câu hỏi mới và lịch sử trò chuyện hiện tại. 
+                Mô tả hàm: Tạo câu hỏi độc lập từ câu hỏi mới và lịch sử trò chuyện hiện tại.
+Args:
+    question: Câu hỏi mới từ người dùng.
+Returns:
+    Câu hỏi độc lập đã được tạo ra. Nếu không thể tạo, trả về câu hỏi gốc. 
 
                 Chỉ đọc: False 
 #### Tên hàm: generate_answer 
 
                 Decorator: [] 
 
-                Mô tả hàm: Tạo câu trả lời dựa trên câu hỏi và ngữ cảnh, đồng thời lưu lịch sử trò chuyện. 
+                Mô tả hàm: Tạo câu trả lời dựa trên câu hỏi và ngữ cảnh, đồng thời lưu lịch sử trò chuyện.
+Args:
+    question: Câu hỏi từ người dùng.
+    context: Ngữ cảnh liên quan đến câu hỏi, có thể là tóm tắt tri thức hoặc thông tin từ tài liệu.
+Returns:
+    Câu trả lời được tạo ra. Nếu có lỗi, trả về thông báo lỗi. 
 
                 Chỉ đọc: False 
 #### Tên hàm: extract_triplets_from_chunk 
 
                 Decorator: [] 
 
-                Mô tả hàm: Dùng LLM để rút trích các cặp (Subject - Predicate - Object) từ đoạn văn. 
+                Mô tả hàm: Dùng LLM để rút trích các cặp (Subject - Predicate - Object) từ đoạn văn.
+Args:
+    chunk_text: Đoạn văn bản cần trích xuất các cặp quan hệ.
+Returns:
+    Danh sách các cặp quan hệ dưới dạng dict với các trường 'source', 'relation', và 'target'. Nếu không tìm thấy, trả về danh sách rỗng. 
 
                 Chỉ đọc: False 
 #### Tên hàm: summary_nodes 
 
                 Decorator: [] 
 
-                Mô tả hàm: Tóm tắt nội dung section cùng các mối quan hệ đã trích xuất. 
+                Mô tả hàm: Tóm tắt nội dung section cùng các mối quan hệ đã trích xuất.
+Args:
+    edges_text: Chuỗi chứa các mối quan hệ giữa các nodes trong section.
+Returns:
+    Chuỗi tóm tắt nội dung section. Nếu không thể tóm tắt, trả về chuỗi rỗng. 
 
                 Chỉ đọc: False 
 #### Tên hàm: graph_search_answer 
 
                 Decorator: [] 
 
-                Mô tả hàm: Tạo câu trả lời tổng hợp dựa trên các tóm tắt tri thức từ toàn bộ cuốn sách. 
+                Mô tả hàm: Tạo câu trả lời tổng hợp dựa trên các tóm tắt tri thức từ toàn bộ cuốn sách.
+Args:
+    question: Câu hỏi tổng quan từ người dùng.
+    summaries_text: Chuỗi chứa các tóm tắt tri thức từ các cụm tri thức trong sách.
+Returns:
+    Câu trả lời tổng hợp được tạo ra. Nếu có lỗi, trả về thông báo lỗi. 
 
                 Chỉ đọc: False 
 ## Tên file: rag_project/src/graphRAG.py 
@@ -544,21 +598,32 @@ Trả về `limit` tin nhắn gần nhất để nạp vào Context Window của
 
                 Decorator: ['staticmethod'] 
 
-                Mô tả hàm: None 
+                Mô tả hàm: Tạo một ID ổn định bằng cách băm các phần tử đầu vào.
+Args:
+    *parts: Các phần tử chuỗi để tạo ID.
+Returns:
+    str: ID ổn định được tạo ra từ các phần tử đầu vào. 
 
                 Chỉ đọc: False 
 #### Tên hàm: _create_elements 
 
                 Decorator: ['staticmethod'] 
 
-                Mô tả hàm: Tạo các nút và quan hệ trong Neo4j dựa trên dữ liệu đồ thị tri thức đã được chuẩn bị. 
+                Mô tả hàm: Tạo các nút và quan hệ trong Neo4j dựa trên dữ liệu đồ thị tri thức đã được chuẩn bị.
+Args:
+    tx: Transaction object để thực hiện các truy vấn Neo4j.
+    graph_data: Dữ liệu đồ thị tri thức đã được chuẩn bị, bao gồm các nút và quan hệ. 
 
                 Chỉ đọc: False 
 #### Tên hàm: _create_section_summary 
 
                 Decorator: ['staticmethod'] 
 
-                Mô tả hàm: Tạo nút Summary và quan hệ HAS_SUMMARY giữa Section và Summary. 
+                Mô tả hàm: Tạo nút Summary và quan hệ HAS_SUMMARY giữa Section và Summary.
+Args:
+    tx: Transaction object để thực hiện các truy vấn Neo4j.
+    section_id: ID của Section mà Summary thuộc về.
+    summary: Dict chứa thông tin Summary, bao gồm 'summary_id', 'text', và 'model_version'. 
 
                 Chỉ đọc: False 
 #### Tên hàm: _create_legacy_elements 
@@ -614,7 +679,11 @@ Trả về `limit` tin nhắn gần nhất để nạp vào Context Window của
 
                 Decorator: [] 
 
-                Mô tả hàm: Truy vấn Neo4j để lấy ngữ cảnh dựa trên các thực thể đã trích xuất. 
+                Mô tả hàm: Truy vấn Neo4j để lấy ngữ cảnh dựa trên các thực thể đã trích xuất.
+Args:
+    extracted_entities (list[str]): Danh sách các thực thể đã trích xuất từ câu hỏi.
+Returns:
+    context_blocks (str): Ngữ cảnh được tạo ra từ các thực thể và quan hệ liên quan trong Neo4j. 
 
                 Chỉ đọc: False 
 #### Tên hàm: generator_extracted_entities 
@@ -622,9 +691,11 @@ Trả về `limit` tin nhắn gần nhất để nạp vào Context Window của
                 Decorator: [] 
 
                 Mô tả hàm: Trích xuất các thực thể từ câu hỏi của người dùng.
-Sử dụng mô hình GLiNER để nhận diện các thực thể trong câu hỏi.
-question: str - Câu hỏi của người dùng.
-return: list[str] - Danh sách các thực thể đã trích xuất. 
+   Sử dụng mô hình GLiNER để nhận diện các thực thể trong câu hỏi.
+Args:
+   question: str - Câu hỏi của người dùng.
+return: 
+    list[str] - Danh sách các thực thể đã trích xuất. 
 
                 Chỉ đọc: False 
 #### Tên hàm: build_knowledge_graph 
@@ -632,8 +703,9 @@ return: list[str] - Danh sách các thực thể đã trích xuất.
                 Decorator: [] 
 
                 Mô tả hàm: Xây dựng đồ thị tri thức từ các chunks và lưu vào Neo4j.
-chunks: list[str | dict] - Danh sách các chunks văn bản hoặc dict chứa thông tin chunk.
-return: None 
+Args:
+   chunks: list[str | dict] - Danh sách các chunks văn bản hoặc dict chứa thông tin chunk.
+   sources: list[str] - Danh sách các nguồn tương ứng với từng chunk. 
 
                 Chỉ đọc: False 
 #### Tên hàm: global_search_answer 
@@ -641,8 +713,10 @@ return: None
                 Decorator: [] 
 
                 Mô tả hàm: Trả lời các câu hỏi tóm tắt toàn bộ tài liệu dựa trên các Community Summaries.
-question: str - Câu hỏi của người dùng.
-return: tuple[str, str] - Câu trả lời và ngữ cảnh liên quan. 
+Args:
+   question: str - Câu hỏi của người dùng.
+return: 
+    tuple[str, str] - Câu trả lời và ngữ cảnh liên quan. 
 
                 Chỉ đọc: False 
 #### Tên hàm: _register_shutdown 
@@ -695,7 +769,11 @@ return: tuple[str, str] - Câu trả lời và ngữ cảnh liên quan.
 
                 Decorator: [] 
 
-                Mô tả hàm: Thêm tài liệu vào hệ thống RAG, bao gồm đọc PDF, tách văn bản, xây dựng chỉ mục và (tùy chọn) xây dựng đồ thị tri thức. 
+                Mô tả hàm: Thêm tài liệu vào hệ thống RAG, bao gồm đọc PDF, tách văn bản, xây dựng chỉ mục và (tùy chọn) xây dựng đồ thị tri thức.
+Args:
+    folder_path: str | None - Đường dẫn đến thư mục chứa các file PDF. Nếu None, sử dụng thư mục mặc định.
+    create_knowledge_graph: bool - Nếu True, xây dựng đồ thị tri thức từ các chunks đã tách. Mặc định là False.
+     
 
                 Chỉ đọc: False 
 #### Tên hàm: query 
@@ -727,7 +805,7 @@ return: tuple[str, str] - Câu trả lời và ngữ cảnh liên quan.
 
             Các lớp được lớp này thừa kế: [] 
 
-            Các hàm trong lớp này: ['__init__', '_generate_chunk_id', '_load_cache', '_save_cache', '__sigmoid', 'select_by_largest_gap', 'build_index', 'build_index_with_chunks_file', 'load_index', 'retriever'] 
+            Các hàm trong lớp này: ['__init__', '_generate_chunk_id', '_load_cache', '_save_cache', '_rebuild_bm25', '__sigmoid', 'select_by_largest_gap', 'build_index', 'build_index_with_chunks_file', 'load_index', 'retriever'] 
 
             Chỉ đọc: False 
 #### Tên hàm: __init__ 
@@ -758,6 +836,13 @@ return: tuple[str, str] - Câu trả lời và ngữ cảnh liên quan.
                 Mô tả hàm: Lưu cache BM25 vào file pickle để sử dụng lại sau này. 
 
                 Chỉ đọc: False 
+#### Tên hàm: _rebuild_bm25 
+
+                Decorator: [] 
+
+                Mô tả hàm: None 
+
+                Chỉ đọc: False 
 #### Tên hàm: __sigmoid 
 
                 Decorator: ['staticmethod'] 
@@ -769,23 +854,33 @@ return: tuple[str, str] - Câu trả lời và ngữ cảnh liên quan.
 
                 Decorator: [] 
 
-                Mô tả hàm: scored_results: danh sách (score, chunk, metadata),
-                đã sắp xếp theo score giảm dần.
-min_gap: khoảng cách tối thiểu để xem là điểm gãy đáng kể. 
+                Mô tả hàm: Lọc các chunks dựa trên phương pháp percentile-based selection.
+Args:
+    scored_results: Danh sách các tuples (score, chunk_text, metadata) đã được sắp xếp theo score giảm dần.
+    k_min: Số lượng chunks tối thiểu để trả về.
+    final_top_k: Số lượng chunks tối đa để trả về.
+    min_gap: Ngưỡng khoảng cách lớn nhất giữa các điểm số liên tiếp để xác định điểm cắt.
+Returns:
+    Danh sách các tuples (score, chunk_text, metadata) đã được lọc dựa trên khoảng cách lớn nhất. 
 
                 Chỉ đọc: False 
 #### Tên hàm: build_index 
 
                 Decorator: [] 
 
-                Mô tả hàm: Xây dựng chỉ mục vector từ các chunks và lưu vào Chroma DB, đồng thời cập nhật cache BM25. 
+                Mô tả hàm: Xây dựng chỉ mục vector từ các chunks và lưu vào Chroma DB, đồng thời cập nhật cache BM25.
+Args:
+    chunks: Danh sách các chunks văn bản.
+    sources: Danh sách các nguồn tương ứng với từng chunk. 
 
                 Chỉ đọc: False 
 #### Tên hàm: build_index_with_chunks_file 
 
                 Decorator: [] 
 
-                Mô tả hàm: Xây dựng chỉ mục vector từ file pickle chứa chunks và sources. 
+                Mô tả hàm: Xây dựng chỉ mục vector từ file pickle chứa chunks và sources.
+Args:
+    chunks_file: Đường dẫn đến file pickle chứa dữ liệu chunks và sources. 
 
                 Chỉ đọc: False 
 #### Tên hàm: load_index 

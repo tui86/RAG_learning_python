@@ -67,7 +67,9 @@ class ReadData:
         return markdown_texts, names
 
     def write_text_to_file(self, output_folder: str) -> None:
-        """Ghi text đã đọc ra thư mục txt để tiện tra cứu."""
+        """Ghi text đã đọc ra thư mục txt để tiện tra cứu.
+        Args:
+            output_folder (str): Thư mục đầu ra để lưu các file txt."""
         output_path = Path(output_folder)
         output_path.mkdir(parents=True, exist_ok=True)
 
@@ -81,7 +83,10 @@ class ReadData:
         self.folder_out_path = str(output_path)
 
     def write_text_to_markdown(self, input_folder: str, output_folder: str) -> None:
-        """Chuyển đổi tất cả file txt trong thư mục đầu vào sang định dạng markdown và lưu vào thư mục đầu ra."""
+        """Chuyển đổi tất cả file txt trong thư mục đầu vào sang định dạng markdown và lưu vào thư mục đầu ra.
+        Args:
+            input_folder (str): Thư mục đầu vào chứa các file txt.
+            output_folder (str): Thư mục đầu ra để lưu các file markdown."""
         input_path = Path(input_folder)
         output_path = Path(output_folder)
         output_path.mkdir(parents=True, exist_ok=True)
@@ -94,7 +99,9 @@ class ReadData:
         self.folder_out_path = str(output_path)
 
     def read_out_text(self, folder_out_path: str | None = None):
-        '''Đọc tất cả file txt trong thư mục đầu ra và trả về nội dung và tên file.'''
+        '''Đọc tất cả file txt trong thư mục đầu ra và trả về nội dung và tên file.
+        Args:
+            folder_out_path (str): Thư mục đầu ra chứa các file txt. Nếu không được cung cấp, sẽ sử dụng self.folder_out_path.'''
         if folder_out_path:
             self.folder_out_path = folder_out_path
         if not self.folder_out_path:

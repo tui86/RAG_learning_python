@@ -20,7 +20,12 @@ class ChatHistory:
         self.collection.create_index('session_id', unique = True)
 
     def create_new_session(self, user_id: str = 'default_user') -> str:
-        """Tạo một phiên chat (session) mới và trả về session_id."""
+        """Tạo một phiên chat (session) mới và trả về session_id.
+        Args:
+            user_id (str): ID của người dùng tạo phiên chat. Mặc định là 'default_user' nếu không được cung cấp.
+        Returns:
+            session_id (str): session_id của phiên chat mới được tạo.
+        """
         if user_id is None:
             user_id = 'default_user'
 
@@ -38,6 +43,10 @@ class ChatHistory:
         """
         Thêm một tin nhắn (của 'user' hoặc 'model') vào một phiên chat đã tồn tại.
         Sử dụng toán tử $push của MongoDB để chỉ cập nhật mảng 'messages', không ghi đè toàn bộ document.
+        Args:
+            session_id (str): ID của phiên chat cần thêm tin nhắn.
+            role (str): Vai trò của người gửi tin nhắn ('user' hoặc 'model').
+            text (str): Nội dung tin nhắn.
         """        
         message_data = {
             'role': role,
@@ -55,6 +64,11 @@ class ChatHistory:
         """
         Truy xuất lịch sử chat của một phiên (session_id).
         Trả về `limit` tin nhắn gần nhất để nạp vào Context Window của LLM.
+        Args:
+            session_id (str): ID của phiên chat cần truy xuất.
+            limit (int): Số lượng tin nhắn gần nhất cần lấy. Mặc định là 10.
+        Returns:
+            sessions (list): Danh sách các tin nhắn gần nhất, mỗi tin nhắn là một dict với các trường 'role', 'text', và 'timestamp'.
         """        
         session = self.collection.find_one(
             {'session_id': session_id},
@@ -68,7 +82,8 @@ class ChatHistory:
         return messages[-limit:]
 
     def get_all_sessions(self, user_id: str) -> list:
-        """Lấy danh sách các phiên chat của một user để hiển thị trên UI (như sidebar của ChatGPT)"""
+        """Lấy danh sách các phiên chat của một user để hiển thị trên UI (như sidebar của ChatGPT)\n
+        user_id: ID của người dùng cần truy xuất các phiên chat."""
         sessions = self.collection.find({'user_id': user_id},
                                         {'_id': 0, 'session_id': 1, 'create_at': 1}
                                         ).sort('create_at', -1)
