@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Clean PDF-extracted Markdown before it is split for RAG and GraphRAG.
-
-The main API, :func:`clean_markdown`, accepts and returns Markdown text so it
-can be used directly by the document-ingestion pipeline.  :func:`run` also
-returns the generated outline, QA report, and audit log for callers that need
-cleaning diagnostics.
 """
-import collections, copy, json, os, re, statistics, sys, unicodedata
+bookclean - generic cleaning pipeline for PDF->Markdown books (RAG / GraphRAG).
+
+    python bookclean.py book.md -o out/                 # one book
+    python bookclean.py --batch books/ -o out/          # many books
+    python bookclean.py book.md --profile               # only print the profile
+    python bookclean.py book.md -o out/ -c my_cfg.json  # override config
+
+Design: parse once into typed blocks, run small independent stages on the
+blocks, render, then run QA.  Every removal is written to an audit log.
+Outputs per book:  <name>.clean.md  <name>.outline.json
+                   <name>.report.json  <name>.dropped.jsonl
+"""
+import argparse, collections, copy, json, os, re, statistics, sys, unicodedata
 from dataclasses import dataclass, field
 
 # ----------------------------------------------------------------- config --
@@ -25,6 +31,8 @@ DEFAULT_CONFIG = {
     "preserve_words": ["PostgreSQL", "MySQL", "JavaScript", "GitHub", "NumPy", "SciPy",
                        "PyCharm", "PyPI", "ModelForm", "macOS", "iOS", "IPython"],
     "code_lang": "python",
+    "front_matter_max_ratio": 0.08,       # no TOC found: never cut more than 8% of blocks
+    "front_matter_max_ratio_toc": 0.25,   # TOC found: allow up to 25%
     "drop_further_reading": False,   # drop "Further Reading" sections (URLs, refs)
     "max_removed_ratio": 0.30,       # QA warning threshold
     "max_section_chars": 8000,       # QA warning threshold
@@ -45,9 +53,9 @@ class Audit:
         self.items = []
         self.counts = collections.Counter()
 
-    def drop(self, reason, text, line=0):
+    def drop(self, reason, text, line=0, end=None):
         self.counts[reason] += 1
-        self.items.append({"reason": reason, "line": line, "text": text[:200]})
+        self.items.append({"reason": reason, "line": line, "end": end or line, "text": text[:200]})
 
     def note(self, reason, n=1):
         self.counts[reason] += n
@@ -60,7 +68,7 @@ def strip_md(s): return WS.sub(" ", re.sub(r"\*\*|~~|(?<!\w)_|_(?!\w)", "", s)).
 def roman(s):   return bool(re.fullmatch(r"[ivxlc]{1,6}", s, re.I))
 
 LIGATURES = {"\ufb01": "fi", "\ufb02": "fl", "\ufb00": "ff", "\ufb03": "ffi", "\ufb04": "ffl"}
-KNOWN_TAGS = r"(?:br|p|li|ul|ol|a|span|div|b|i|em|strong|u|img|sup|sub)"
+KNOWN_TAGS = r"(?:br|sup|sub|mark)"
 
 def clean_inline_html(s):
     s = re.sub(r"<br\s*/?>", " ", s)
@@ -73,7 +81,11 @@ def spaced_letters(t):
     toks = t.split()
     if len(toks) < 3: return False
     singles = sum(1 for k in toks if len(k) == 1 and k.isalpha())
-    return singles >= 3 and singles / len(toks) >= 0.4
+    letters = sum(len(k) for k in toks if k.isalpha()) or 1
+    long_share = sum(len(k) for k in toks if k.isalpha() and len(k) >= 6) / letters
+    short2 = sum(1 for k in toks if len(k) <= 2 and k.isalpha())
+    looks = (singles >= 3 and singles / len(toks) >= 0.4) or (singles >= 2 and short2 >= 3 and short2 / len(toks) >= 0.5)
+    return looks and long_share < 0.4
 
 def case_chaos(t, preserve):
     for w in re.findall(r"[A-Za-z]+", t):
@@ -82,6 +94,15 @@ def case_chaos(t, preserve):
         if inner >= 2 or (w[0].islower() and inner >= 1): return True
     return False
 
+CAPS_PREFIX = re.compile(r"^(?P<h>\d+\.\d+\.?\s+(?:[A-Z0-9(),:;&'\u2019\-/]+\s+)*[A-Z0-9(),:;&'\u2019\-/]+)\s+(?P<rest>[a-z].*)$")
+CAPS_HDR = re.compile(r"^[A-Z0-9*][A-Z0-9* ,.:;&'\u2019\-()/]{8,}$")
+WRAPPED = re.compile(r"^(\*\*|_)(?!\s)(?P<t>.+?)(?<!\s)\1$")
+CHAPTER_LINE = re.compile(r"^(chapter|part|appendix)\s+[\dIVXivx]+\b", re.I)
+FOOTER = re.compile(r"(\u00a9|all rights reserved|copyright \(c\))", re.I)
+def norm_key(t):
+    """Page numbers become '#', but dotted section numbers (1.9) stay, so '1.9. Exercises' != '2.8. Exercises'."""
+    t = re.sub(r"(?<![\d.])\d+(?![\d.])", "#", strip_md(t).lower())
+    return re.sub(r"[^a-z0-9#]", "", t)
 FILELIKE = re.compile(r"\w\.\w{1,4}$")
 SMALL = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "with", "vs"}
 def smart_title(t, preserve):
@@ -92,6 +113,15 @@ def smart_title(t, preserve):
         out.append(lw if (lw in SMALL and i) else lw[:1].upper() + lw[1:])
     return " ".join(out)
 
+
+def strip_watermarks(text, log, min_count=20):
+    """Domain/URL tokens printed on every page (e.g. www.it-ebooks.info) are removed everywhere."""
+    cnt = collections.Counter(re.findall(r"www\.[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+", text))
+    for tok, n in cnt.items():
+        if n >= min_count:
+            text = re.sub(r"[ \t]*" + re.escape(tok) + r"[ \t]*", " ", text)
+            log.note("watermark_tokens_removed", n)
+    return "\n".join(l.strip() if not l.startswith(("    ", "|")) else l for l in text.split("\n"))
 
 # ------------------------------------------------------- stage 0: ingest --
 def normalize(text):
@@ -167,7 +197,8 @@ def stage_toc_plain(blocks, log, toc_entries):
             for b in blocks[i:j]:
                 e = toc_entry(b.text)
                 if e: toc_entries.append(e)
-            log.drop("toc_plain", f"{j - i} lines", blocks[i].line); out.append(Block("toc", line=blocks[i].line)); i = j
+            for b in blocks[i:j]: log.drop("toc_plain", b.text[:60], b.line)
+            out.append(Block("toc", line=blocks[i].line)); i = j
         else:
             out.append(blocks[i]); i += 1
     return out
@@ -241,26 +272,35 @@ def stage_tables(blocks, log, lexicon, toc_entries):
     return out
 
 
+def opening_match(text, phrases):
+    """Whole-word match ('part i' must not match 'Part II'); squashed match only for spaced-letter titles."""
+    t = strip_md(text).lower()
+    if spaced_letters(text):
+        return any(squash(t).startswith(squash(p)) for p in phrases)
+    return any(re.match(re.escape(p) + r"(?![a-z0-9])", t) for p in phrases)
+
 def stage_front_matter(blocks, log, lexicon, cfg):
-    """Cut everything before the first 'opening' heading that follows the TOC."""
+    """Cut everything before the first 'opening' heading that follows the TOC (with a safety cap)."""
     n = len(blocks)
     toc_pos = [i for i, b in enumerate(blocks) if b.kind == "toc" and i < n * 0.25]
     start_from = (toc_pos[-1] + 1) if toc_pos else 0
-    phrases = [squash(p) for p in cfg["opening_phrases"]]
     cut = 0
     for i in range(start_from, int(n * 0.25) + 1):
-        b = blocks[i]
-        if b.kind == "heading":
-            s = squash(strip_md(b.text))
-            if any(s.startswith(p) for p in phrases):
-                cut = i; break
+        if blocks[i].kind == "heading" and opening_match(blocks[i].text, cfg["opening_phrases"]):
+            cut = i; break
     else:
         cut = start_from if toc_pos else 0
+    cap = cfg["front_matter_max_ratio_toc"] if toc_pos else cfg["front_matter_max_ratio"]
+    if cut > cap * n:                       # never cut a big chunk of the book on a guess
+        log.note("front_matter_cut_skipped")
+        cut = start_from if toc_pos else 0
+        if cut > cap * n: cut = 0
     for b in blocks[:cut]:                      # harvest title lexicon from headings
         if b.kind == "heading":
             t = LEAD.sub("", strip_md(b.text)).strip()
             if t and not spaced_letters(t): lexicon.setdefault(squash(t), t)
-    if cut: log.drop("front_matter", f"{cut} blocks before body", blocks[0].line)
+    for b in blocks[:cut]:
+        if b.kind != "toc": log.drop("front_matter", b.text[:80], b.line)
     return [b for b in blocks[cut:] if b.kind != "toc"]
 
 
@@ -270,6 +310,16 @@ BARE = re.compile(r"^(?P<num>\d{1,2}|[A-D])$")
 NUMBERED = re.compile(r"^(?P<num>(?:\d+|[A-Z])(?:\.\d+){1,3})\.?\s+\S")
 CAPTION = re.compile(r"^(Listing|Figure|Table)\s+\d")
 
+CODE_IN_HEAD = re.compile(r"(\s=\s|==|\bimport\s|\bdef\s|>>>|\$\s|</?mark>|[{};]\s*$|\)\s*:\s*$|->|\bprint\(|\w\(.*,.*\))")
+def is_fake_heading(text, numbered):
+    """Converters sometimes promote flattened code / comments to headings."""
+    if numbered: return False
+    words = text.split()
+    if len(words) > 16: return True
+    if CODE_IN_HEAD.search(text): return True
+    if len(words) > 6 and text[0].islower() and not LABEL.match(text): return True
+    return False
+
 def heading_info(b):
     raw = b.text
     bold = raw.startswith("**")
@@ -278,32 +328,86 @@ def heading_info(b):
     text = clean_inline_html(strip_md(raw))
     return text, bold, bi, italic_only
 
+def segment(squashed, vocab, surface):
+    """Split 'generatingdata' into words that occur in the book itself (DP, max total log-frequency)."""
+    import math
+    total = sum(vocab.values()) or 1
+    n = len(squashed); best = [(0.0, None)] + [(-1e9, None)] * n
+    for i in range(1, n + 1):
+        for j in range(max(0, i - 20), i):
+            w = squashed[j:i]; c = vocab.get(w, 0)
+            if len(w) == 1 and w not in ("a", "i"): continue
+            if c >= 2 and best[j][0] > -1e8:
+                sc = best[j][0] + math.log(c / total)       # unigram log-probability: fewer, likelier words win
+                if sc > best[i][0]: best[i] = (sc, j)
+    if best[n][1] is None: return None
+    words, i = [], n
+    while i > 0: j = best[i][1]; words.append(squashed[j:i]); i = j
+    return [surface.get(w, w) for w in reversed(words)]
+
+def repair_split_words(title, vocab):
+    toks, out, i = title.split(), [], 0
+    while i < len(toks):
+        if i + 1 < len(toks) and toks[i + 1][:1].isupper() and toks[i + 1][1:].islower() and toks[i][:1].isalpha():
+            merged = (toks[i] + toks[i + 1]).lower()
+            if vocab.get(merged, 0) >= 2 and vocab.get(toks[i].lower(), 0) < 3:
+                out.append(merged[:1].upper() + merged[1:] if i == 0 or not toks[i][0].islower() else merged); i += 2; continue
+        out.append(toks[i]); i += 1
+    return " ".join(out)
+
 def stage_headings(blocks, log, lexicon, cfg):
     pres = set(cfg["preserve_words"])
+    vocab = collections.Counter(w for b in blocks if b.kind == "para"
+                                for w in re.findall(r"[a-z][a-z\-]{2,}", b.text.lower()))
     heads = [b for b in blocks if b.kind == "heading"]
     info = {id(b): heading_info(b) for b in heads}
     bold_frac = sum(1 for b in heads if info[id(b)][1]) / max(1, len(heads))
     plain_squash = {squash(info[id(b)][0]) for b in heads if not info[id(b)][3]}
 
+    svocab = collections.Counter(w for b in blocks if b.kind == "para" for w in re.findall(r"[a-z]+", b.text.lower()))
+    surface = {}
+    forms = collections.defaultdict(collections.Counter)
+    for b in blocks:
+        if b.kind == "para":
+            for w in re.findall(r"[A-Za-z]{2,}", b.text): forms[w.lower()][w] += 1
+    for lw, c in forms.items():
+        top, n = c.most_common(1)[0]
+        if n >= 3 and not top.islower() and not top.istitle(): surface[lw] = top      # APIs, JSON, HTTP
     def resolve(text):
         hit = lexicon.get(squash(text))
         if hit and (spaced_letters(text) or hit != text): return hit
-        if spaced_letters(text): log.note("spaced_heading_unresolved")
+        if spaced_letters(text):
+            m = LABEL.match(text)
+            core = m["rest"] if m and m["rest"] else text
+            seg = segment(re.sub(r"[^a-z]", "", core.lower()), svocab, surface)
+            if seg and len(seg) <= 10:
+                out = smart_title(" ".join(seg), pres | set(surface.values()))
+                log.note("spaced_heading_segmented")
+                return (f"{m['label'].title()} {m['num']}: {out}" if m and m["rest"] else out)
+            log.note("spaced_heading_unresolved")
         return text
 
     # 3a. non-headings in disguise, echoes of running headers
-    stage = []
+    stage, seen_num = [], set()
     for b in blocks:
         if b.kind != "heading": stage.append(b); continue
         text, bold, bi, italic = info[id(b)]
+        text = re.sub(r"^(\d+(?:\.\d+)+)\.\s", r"\1 ", text)           # '8.3.' -> '8.3'
         if italic and squash(text) in plain_squash and not FILELIKE.search(text):
             log.drop("running_header_heading", text, b.line); continue
+        mnum = re.match(r"^(\d+(?:\.\d+)+)\.?\s+(\S.*)$", text)
+        if mnum:                                   # section numbers are unique: later repeats are page headers
+            k = squash(text)
+            if k in seen_num: log.drop("running_header_heading", text, b.line); continue
+            seen_num.add(k)
         if squash(text) in set(cfg["callout_labels"]):
             stage.append(Block("para", f"**~~{text}~~**", line=b.line)); continue
         prev = stage[-1] if stage else None
         if (text.endswith("!") and prev is not None and prev.kind == "para" and prev.text.rstrip().endswith(":")
                 and not LABEL.match(text) and not BARE.match(text)):
             stage.append(Block("para", text, line=b.line)); continue            # program output, not a heading
+        if is_fake_heading(text, mnum):
+            stage.append(Block("para", text, line=b.line)); log.drop("heading_demoted_kept_as_text", text, b.line); continue
         if (CAPTION.match(text) or text.startswith("`") or re.search(r"\(\d+\.\d+\)$", text)):
             stage.append(Block("para", text, line=b.line)); continue
         if bold_frac >= 0.9 and not bold and (b.level == 1 or len(text) > 40 or re.search(r"[()=\[\]{}:\"']", text)):
@@ -363,6 +467,8 @@ def stage_headings(blocks, log, lexicon, cfg):
         elif b.meta.get("role") == "chapter" and not LABEL.match(t):
             t = smart_title(t, pres)
         elif t.islower() and len(t.split()) >= 2: t = smart_title(t, pres)
+        t2 = repair_split_words(t, vocab)
+        if t2 != t: log.note("split_words_repaired"); t = t2
         b.meta["text"] = t
 
     # 3d. levels: part=1 chapter=2 numbered=3/4 unnumbered by emphasis or rank
@@ -406,9 +512,29 @@ def is_code_line(s):
     sym = sum(s0.count(c) for c in "()[]{}=:<>'\"") / max(1, len(s0))
     return len(s0) >= 8 and sym >= 0.14 and not PROSE4.search(s0)
 
+CODE_EVID = re.compile(r"(^|\n)\s*(def |class |import |from \S+ import |print\(|for .+:|if .+:|while .+:|>>>|\$ |\w[\w.]*\s*=\s*[\w.]+\()")
+def classify_fenced(text):
+    """Converters sometimes fence figure OCR and display equations as code."""
+    if CODE_EVID.search(text): return "code"
+    n_br = text.count("<br>")
+    if n_br >= 3 or (n_br >= 1 and len(text) < 30): return "figure"      # real code never contains <br>
+    if text.count("<sup>") + text.count("<sub>") >= 1 or len(re.findall(r"(?<!\w)_[^_\s][^_]*_", text)) >= 2: return "math"
+    return "code"
+
 def stage_code(blocks, log, cfg):
     out = []
     for b in blocks:
+        if b.kind == "code" and b.meta.get("fenced"):
+            kind = classify_fenced(b.text)
+            if kind == "figure":
+                log.drop("figure_text_fenced", b.text.replace("<br>", " "), b.line, b.line + b.text.count("\n") + 2); continue
+            if kind == "math":
+                out.append(Block("para", " ".join(b.text.split("\n")), line=b.line, meta={"was_fenced_math": True}))
+                log.note("math_blocks_unfenced"); continue
+        if b.kind == "para" and not b.meta.get("from_table"):
+            mc = re.match(r"^(_[\w./-]+\.\w{1,5}_)\s+(\S.*)$", b.text)         # '_base.html_ <p> ...' caption + code
+            if mc and is_code_line(mc.group(2)):
+                out.append(Block("para", mc.group(1), line=b.line)); b = Block("para", mc.group(2), line=b.line)
         if b.kind == "para" and not b.meta.get("from_table") and is_code_line(b.text):
             line = BOLD_INLINE.sub(r"\1", b.text)
             line = re.sub(r"^- (?=>>>)", "", line)
@@ -420,6 +546,7 @@ def stage_code(blocks, log, cfg):
         else:
             out.append(b)
     for b in out:
+        if b.kind == "code": b.text = re.sub(r"</?mark>", "", b.text)
         if b.kind == "code" and b.meta.get("flattened"):
             b.meta["flattened"] = b.meta["n"] == 1 and len(b.text) > 60 and "\n" not in b.text
         if b.kind == "code" and not b.meta.get("lang"):
@@ -446,6 +573,22 @@ def stage_callouts(blocks, log, cfg):
 ADORN_A = re.compile(r"^\**(?:\d{1,4}|[ivxlc]{1,6})\**\s+(?P<t>[^\d*].{0,60})$", re.I)
 ADORN_B = re.compile(r"^(?P<t>[^\d*].{0,60}?)\s+\**(?:\d{1,4}|[ivxlc]{1,6})\**$", re.I)
 
+LOOSE_FIGURE_TEXT = False      # True: also drop lines with heavily repeated word pairs (many false positives on program output)
+def is_figure_text(t):
+    """OCR text of a plot. Conservative signature: axis tick labels printed twice ('45 45 40 40 35 35').
+    Never based on 'many numbers' alone - real output, tables and reports look like that too."""
+    toks = t.split()
+    if len(toks) < 20 or "`" in t or t.startswith(("- ", ">>>")) or re.search(r"[a-z]{3,}[.,] [A-Za-z]", t): return False
+    if is_code_line(t): return False
+    if re.search(r"\bIn \[\d+\]|\bOut\[\d+\]|<class|>>>|Traceback|\d\s=\s\d|\w\(\)", t): return False
+    if sum(1 for k in toks if re.fullmatch(r"[A-Za-z][A-Za-z\-]{2,}", k)) < 3: return False    # pure numbers = data
+    dup_int = sum(1 for a, b in zip(toks, toks[1:]) if a == b and re.fullmatch(r"-?\d{1,4}", a))
+    if dup_int >= 4 and dup_int / len(toks) >= 0.1: return True
+    if LOOSE_FIGURE_TEXT:
+        big = list(zip(toks, toks[1:]))
+        return 1 - len(set(big)) / max(1, len(big)) >= 0.2
+    return False
+
 def stage_page_noise(blocks, log):
     paras = [b for b in blocks if b.kind == "para"]
     for b in paras: b.meta["m"] = clean_inline_html(b.text)
@@ -456,19 +599,41 @@ def stage_page_noise(blocks, log):
         return None
     key_count = collections.Counter(k for b in paras if (k := key_of(b.meta["m"])))
     verbatim = collections.Counter(strip_md(b.meta["m"]) for b in paras if len(b.meta["m"]) <= 50)
+    rep_key = collections.Counter(norm_key(b.meta["m"]) for b in paras if 8 <= len(b.meta["m"]) <= 120)
+    caps = collections.Counter(re.sub(r"\d+", "#", strip_md(b.meta["m"])) for b in paras
+                               if len(b.meta["m"]) <= 90 and CAPS_HDR.match(strip_md(b.meta["m"])))
     heads = {squash(LEAD.sub("", strip_md(b.text))) for b in blocks if b.kind == "heading"}
     out = []
     for b in blocks:
         if b.kind != "para": out.append(b); continue
         t = b.meta["m"]
+        mp = CAPS_PREFIX.match(t)                         # '6.2. SECTION TITLE the text continues...'
+        if mp and squash(LEAD.sub("", mp["h"])) in heads:
+            log.drop("running_header_prefix", mp["h"], b.line)
+            b.text = b.meta["m"] = t = mp["rest"]
         k = key_of(t)
         base = squash(LEAD.sub("", re.sub(r"\s+\**\d{1,4}\**$", "", strip_md(t))))
         if re.fullmatch(r"\d{1,4}", t): log.drop("page_number", t, b.line); continue
         if k and key_count[k] >= 3:     log.drop("running_header_repeat", t, b.line); continue
         italic = bool(re.fullmatch(r"_[^_].*_", t))
-        if base and base in heads and not FILELIKE.search(strip_md(t)) and (italic or b.meta.get("from_table") or k):
+        caps_line = bool(CAPS_HDR.match(strip_md(t)))
+        if base and base in heads and not FILELIKE.search(strip_md(t)) and (italic or b.meta.get("from_table") or k or caps_line):
             log.drop("running_header_echo", t, b.line); continue
         st = strip_md(t)
+        wrapped = WRAPPED.match(t) is not None
+        nk = norm_key(t)
+        if wrapped and len(st.split()) >= 2 and not FILELIKE.search(st) and rep_key[nk] >= 5:
+            log.drop("running_header_emph", t, b.line); continue
+        if CHAPTER_LINE.match(st) and len(st) <= 110 and rep_key[nk] >= 5:
+            log.drop("running_header_chapter", t, b.line); continue
+        if FOOTER.search(st) and len(st) <= 120 and rep_key[nk] >= 3:
+            log.drop("running_footer", t, b.line); continue
+        if re.search(r"www\.|https?://", st) and len(st) <= 70 and rep_key[nk] >= 5:
+            log.drop("running_url", t, b.line); continue
+        if CAPS_HDR.match(st) and len(st.split()) >= 2 and caps[re.sub(r"\d+", "#", st)] >= 3:
+            log.drop("running_header_caps", t, b.line); continue
+        if is_figure_text(st) and not re.search(r"(?<!\w)_\S", t):
+            log.drop("figure_text", t, b.line); continue
         if (len(t) <= 50 and verbatim[st] >= 4 and italic and "~~" not in t
                 and not FILELIKE.search(st) and not re.fullmatch(r"\(?[a-z ]+\)?", st)):
             log.drop("running_header_verbatim", t, b.line); continue
@@ -478,16 +643,26 @@ def stage_page_noise(blocks, log):
 
 # ---------------------------------- stage 6: join, html, drop sections -----
 END_PUNCT = re.compile(r"[.!?:;)\"\u201d\u2019\]`]$")
+FLOAT = re.compile(r"^(>\s*\d+\S|(Figure|Table|Algorithm)\s+\d+(\.\d+)?:)")
 def stage_join(blocks, log):
-    out = []
+    out, held = [], []
     for b in blocks:
+        open_para = out and out[-1].kind == "para" and not END_PUNCT.search(out[-1].text) and not out[-1].text.startswith(">")
+        if b.kind == "para" and FLOAT.match(b.text) and open_para:
+            held.append(b); log.note("floats_held_until_paragraph_ends"); continue
+        if held and not (b.kind == "para" and open_para and re.match(r"[a-z]", b.text)):
+            out.extend(held); held = []
+        if held:
+            out[-1].text += " " + b.text; log.note("paragraphs_joined")
+            if END_PUNCT.search(out[-1].text): out.extend(held); held = []
+            continue
         if (b.kind == "para" and out and out[-1].kind == "para"
                 and not END_PUNCT.search(out[-1].text) and re.match(r"[a-z]", b.text)
                 and not re.match(r"^(- |\d+\. |>|Listing|_)", b.text)
                 and not re.match(r"^(- |\d+\. |>|Listing|_)", out[-1].text)):
-            out[-1].text += " " + b.text; log.note("paragraphs_joined")
+            out[-1].text += " " + b.text; out[-1].meta["end"] = b.line; log.note("paragraphs_joined")
         else: out.append(b)
-    return out
+    return out + held
 
 DEHYPH = re.compile(r"([a-z]{2})- ([a-z]{3,})")
 def stage_html(blocks, log):
@@ -509,7 +684,7 @@ def stage_drop_sections(blocks, log, cfg):
             for ph, exact, end in rules:
                 if (s == ph) if exact else s.startswith(ph):
                     skip, skip_level, to_end = True, b.level, end; break
-        if skip: log.drop("dropped_section", b.text if b.kind == "heading" else b.text[:80], b.line)
+        if skip: log.drop("dropped_section", b.text if b.kind == "heading" else b.text[:80], b.line, b.meta.get("end"))
         else: out.append(b)
     return out
 
@@ -537,9 +712,26 @@ def outline(blocks):
             cur["code_blocks"] += b.kind == "code"
     return items
 
-def qa(text_out, items, blocks, chars_in, cfg, audit):
+
 # ------------------------------------------------------------------- QA ---
+def retention(src_text, out_text, audit):
+    """Long source lines whose content is missing from the output AND not explained by the audit log."""
+    out_sq = squash(out_text)
+    logged = set()
+    for it in audit.items: logged.update(range(it["line"], it["end"] + 1))
+    missing = []
+    for n, l in enumerate(src_text.split("\n"), 1):
+        if len(l) < 80 or l[0] in "#|>`" or n in logged: continue
+        l2 = re.sub(r"^_[\w./-]+\.\w{1,5}_\s+", "", l)            # file caption is split from its code
+        keys = {squash(strip_md(clean_inline_html(x)))[:40] for x in (l, l2)} | {squash(strip_md(x))[:40] for x in (l, l2)}
+        if all(len(k) >= 30 and k not in out_sq for k in keys): missing.append((n, l[:90]))
+    return missing
+
+def qa(chars_in, text_out, blocks, items, audit, cfg, src_text=""):
     w, m = [], {}
+    miss = retention(src_text, text_out, audit) if src_text else []
+    m["unexplained_missing_lines"] = len(miss); m["missing_samples"] = miss[:5]
+    if len(miss) > 5: w.append(f"{len(miss)} source lines missing from output without an audit entry - possible over-cutting")
     m["chars_in"], m["chars_out"] = chars_in, len(text_out)
     m["removed_ratio"] = round(1 - len(text_out) / max(1, chars_in), 3)
     if m["removed_ratio"] > cfg["max_removed_ratio"]: w.append(f"removed ratio {m['removed_ratio']} is high - check dropped.jsonl")
@@ -562,12 +754,18 @@ def qa(text_out, items, blocks, chars_in, cfg, audit):
     if m["flattened_code_blocks"]: w.append(f"{m['flattened_code_blocks']} code blocks had no line breaks in the source (structure not recoverable)")
     m["unknown_html_tags"] = len(re.findall(r"<[a-z]+>", re.sub(r"```.*?```", "", text_out, flags=re.S)))
     m["audit_counts"] = dict(audit.counts)
+    long_h = sum(1 for i in items if len(i["title"].split()) > 12)
+    m["long_headings"] = long_h
+    if items and long_h / len(items) > 0.05: w.append(f"{long_h} headings have >12 words - code/sentences promoted to headings?")
     fail = []
     codey = sum(1 for i in items if re.fullmatch(r"[a-z0-9_ ]{1,30}", i["title"]) and i["level"] >= 2)
     if items and codey / len(items) > 0.4: fail.append("most headings look like code comments - source has no real headings")
     if items and not any(re.match(r"(Chapter|Part|Appendix|\d+\.\d+)", i["title"]) for i in items):
-        fail.append("no chapter/part/numbered headings found - structure not recoverable")
+        if len(lv) < 2 or len(items) < 20: fail.append("no chapter/part/numbered headings and no hierarchy - structure not recoverable")
+        else: w.append("no chapter/part/numbered headings - hierarchy comes from heading levels only")
     if items and sizes and statistics.median(sizes) > 3 * cfg["max_section_chars"]: fail.append("sections are huge - headings too sparse")
+    if fail and chars_in < 60000:           # slides / notes / papers: no chapter structure is expected
+        w = ["short document - chaptering not applicable, chunk by page/slide instead"] + fail + w; fail = []
     status = "FAIL" if fail else ("WARN" if w else "PASS")
     return {"status": status, "warnings": fail + w, "metrics": m}
 
@@ -591,7 +789,7 @@ def profile(text):
 # -------------------------------------------------------------- pipeline ---
 def run(text, cfg):
     audit, lexicon, toc_entries = Audit(), {}, []
-    t = normalize(text)
+    t = strip_watermarks(normalize(text), audit)
     blocks = parse(t)
     blocks = stage_tables(blocks, audit, lexicon, toc_entries)
     blocks = stage_toc_plain(blocks, audit, toc_entries)
@@ -606,7 +804,7 @@ def run(text, cfg):
     blocks = stage_drop_sections(blocks, audit, cfg)
     out = render(blocks)
     items = outline(blocks)
-    return out, items, qa(out, items, blocks, len(t), cfg, audit), audit
+    return out, items, qa(len(t), out, blocks, items, audit, cfg, t), audit
 
 
 def clean_markdown(text, name, cfg=None):
@@ -655,17 +853,3 @@ def process(path, outdir, cfg):
         for it in audit.items: f.write(json.dumps(it, ensure_ascii=False) + "\n")
     return name, out, report
 
-def bookclean(paths, outdir, cfg_path=None):
-    ''' Clean a set of PDF-converted text files and produce structured Markdown output.
-    Args:
-    paths: list of input text file paths
-    outdir: output directory for cleaned files
-    cfg_path: optional path to a JSON config file to override defaults'''
-    cfg = load_cfg(cfg_path)
-    reports = {}
-    outputs = {}
-    for path in paths:
-        name, out, report = process(path, outdir, cfg)
-        reports[name] = report
-        outputs[name] = out
-    return reports, outputs

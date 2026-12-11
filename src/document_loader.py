@@ -7,8 +7,9 @@ from typing import List, Tuple
 from .config import logger
 
 import pypdf
+import pymupdf
 
-import pymupdf4llm
+from pymupdf4llm.helpers import pymupdf_rag
 
 
 class ReadData:
@@ -59,7 +60,8 @@ class ReadData:
             if not filename.lower().endswith(".pdf"):
                 continue
 
-            markdown_text = pymupdf4llm.to_markdown(str(self.folder_path / filename))
+            doc = pymupdf.open(str(self.folder_path / filename))
+            markdown_text = pymupdf_rag.to_markdown(doc, ignore_images=True, ignore_graphics=True)
             if markdown_text.strip():
                 markdown_texts.append(markdown_text)
                 names.append(filename)
