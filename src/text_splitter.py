@@ -100,7 +100,8 @@ class TextSplitter:
                 os.makedirs('./data/markdown_chunks')
 
             for source, chunks in book_chunks.items():
-                with open(f'./data/markdown_chunks/markdown_chunks_{source}.pkl', "wb") as f:
-                    pickle.dump({"chunks": chunks, "sources": [source] * len(chunks)}, f)
+                book_name = os.path.splitext(source)[0]  # Lấy tên sách từ tên file
+                with open(f'./data/markdown_chunks/markdown_chunks_{book_name}.pkl', "wb") as f:
+                    pickle.dump({"chunks": chunks, "sources": [book_name] * len(chunks)}, f)
 
         return chunks, sources

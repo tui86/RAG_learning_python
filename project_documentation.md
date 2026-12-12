@@ -146,7 +146,7 @@ python -m unittest discover -s tests -p "test_*.py"
 - Nếu credential từng được commit hoặc chia sẻ, hãy thu hồi và tạo credential mới.
 - Dữ liệu PDF trong `data/papers/` có thể chứa nội dung riêng tư; kiểm tra chính sách dữ liệu trước khi đưa lên repository. 
 
-            Các file trong dự án: ['rag_project/build.py', 'rag_project/main.py', 'rag_project/only_one_use.py', 'rag_project/rag_web.py', 'rag_project/database/chat_history.py', 'rag_project/legacy/graphRAG.py', 'rag_project/src/config.py', 'rag_project/src/document_loader.py', 'rag_project/src/generator.py', 'rag_project/src/graphRAG.py', 'rag_project/src/rag_pipeline.py', 'rag_project/src/retriever.py', 'rag_project/src/text_splitter.py', 'rag_project/src/__init__.py', 'rag_project/tests/query_data_test.py', 'rag_project/tests/test_env.py', 'rag_project/tests/test_graph.py', 'rag_project/tests/test_graph_rag.py', 'rag_project/tests/translate.py', 'rag_project/web/UI.py'] 
+            Các file trong dự án: ['rag_project/build.py', 'rag_project/main.py', 'rag_project/only_one_use.py', 'rag_project/rag_web.py', 'rag_project/database/chat_history.py', 'rag_project/legacy/graphRAG.py', 'rag_project/src/cleanbook.py', 'rag_project/src/config.py', 'rag_project/src/document_loader.py', 'rag_project/src/generator.py', 'rag_project/src/graphRAG.py', 'rag_project/src/rag_pipeline.py', 'rag_project/src/retriever.py', 'rag_project/src/text_splitter.py', 'rag_project/src/__init__.py', 'rag_project/tests/split_book.py', 'rag_project/tests/test_chunk_file.py', 'rag_project/tests/test_graph.py', 'rag_project/tests/test_graph_rag.py', 'rag_project/tests/test_write.py', 'rag_project/tests/translate.py', 'rag_project/web/UI.py'] 
 
             Chỉ đọc: False 
 ## Tên file: rag_project/build.py 
@@ -334,6 +334,508 @@ user_id: ID của người dùng cần truy xuất các phiên chat.
                 Decorator: [] 
 
                 Mô tả hàm: Trả lời các câu hỏi tóm tắt toàn bộ tài liệu dựa trên các Community Summaries. 
+
+                Chỉ đọc: False 
+## Tên file: rag_project/src/cleanbook.py 
+
+            Mô tả file: bookclean: Công cụ để làm sạch và chuẩn hóa văn bản sách, loại bỏ các phần không mong muốn như watermark, mục lục, bảng, và các phần mở đầu. Nó cũng xác định các tiêu đề và phân tích cấu trúc của sách để tạo ra các khối văn bản có cấu trúc tốt hơn. 
+
+            Các class trong file: ['Block', 'Audit'] 
+
+            Các hàm lẻ trong file: ['squash', 'strip_md', 'roman', 'clean_inline_html', 'spaced_letters', 'case_chaos', 'norm_key', 'smart_title', 'strip_watermarks', 'normalize', 'parse', 'table_rows', 'toc_entry', 'stage_toc_plain', 'stage_inject_headings', 'stage_tables', 'opening_match', 'stage_front_matter', 'is_fake_heading', 'heading_info', 'segment', 'repair_split_words', 'stage_headings', 'is_code_line', 'classify_fenced', 'stage_code', 'stage_callouts', 'is_figure_text', 'stage_page_noise', 'stage_join', 'stage_html', 'stage_drop_sections', 'render', 'outline', 'retention', 'qa', 'profile', 'run', 'clean_markdown', 'load_cfg', 'process'] 
+
+            Chỉ đọc: False 
+### Tên Lớp: Block 
+
+            Mô tả lớp: Dữ liệu mỗi khối văn bản trong sách, bao gồm loại khối, nội dung văn bản, cấp độ tiêu đề, siêu dữ liệu và dòng nguồn.
+Args:
+    kind (str): Loại khối văn bản (heading, para, code, table, callout).
+    text (str): Nội dung văn bản của khối.
+    level (int): Cấp độ tiêu đề (nếu là heading).
+    meta (dict): Siêu dữ liệu bổ sung cho khối.
+    line (int): Dòng nguồn trong tệp gốc. 
+
+            Các lớp được lớp này thừa kế: [] 
+
+            Các hàm trong lớp này: [] 
+
+            Chỉ đọc: False 
+### Tên Lớp: Audit 
+
+            Mô tả lớp: Ghi lại các hành động loại bỏ và thống kê trong quá trình xử lý sách.
+Attributes:
+    items (list): Danh sách các mục ghi lại các hành động loại bỏ.
+    counts (collections.Counter): Bộ đếm thống kê các lý do loại bỏ. 
+
+            Các lớp được lớp này thừa kế: [] 
+
+            Các hàm trong lớp này: ['__init__', 'drop', 'note'] 
+
+            Chỉ đọc: False 
+#### Tên hàm: __init__ 
+
+                Decorator: [] 
+
+                Mô tả hàm: None 
+
+                Chỉ đọc: False 
+#### Tên hàm: drop 
+
+                Decorator: [] 
+
+                Mô tả hàm: Ghi lại một hành động loại bỏ với lý do, văn bản và dòng nguồn.
+Args:
+    reason (str): Lý do loại bỏ.
+    text (str): Văn bản bị loại bỏ.
+    line (int): Dòng nguồn trong tệp gốc.
+    end (int, optional): Dòng kết thúc của văn bản bị loại bỏ. Nếu không cung cấp, sẽ sử dụng dòng bắt đầu. 
+
+                Chỉ đọc: False 
+#### Tên hàm: note 
+
+                Decorator: [] 
+
+                Mô tả hàm: Ghi lại một ghi chú thống kê với lý do và số lượng.
+Args:
+    reason (str): Lý do ghi chú.
+    n (int): Số lượng ghi chú. 
+
+                Chỉ đọc: False 
+#### Tên hàm: squash 
+
+                Decorator: [] 
+
+                Mô tả hàm: Chuẩn hóa chuỗi bằng cách chuyển đổi tất cả các ký tự thành chữ thường và loại bỏ tất cả các ký tự không phải chữ cái hoặc số.
+Args:
+    s (str): Chuỗi đầu vào cần chuẩn hóa. 
+
+                Chỉ đọc: False 
+#### Tên hàm: strip_md 
+
+                Decorator: [] 
+
+                Mô tả hàm: Loại bỏ các ký hiệu Markdown từ chuỗi đầu vào, bao gồm các ký hiệu in đậm, gạch ngang và gạch dưới không được đặt trong từ.
+Args:
+    s (str): Chuỗi đầu vào cần loại bỏ Markdown. 
+
+                Chỉ đọc: False 
+#### Tên hàm: roman 
+
+                Decorator: [] 
+
+                Mô tả hàm: Kiểm tra xem chuỗi đầu vào có phải là một số La Mã hợp lệ hay không.
+Args:
+    s (str): Chuỗi đầu vào cần kiểm tra. 
+
+                Chỉ đọc: False 
+#### Tên hàm: clean_inline_html 
+
+                Decorator: [] 
+
+                Mô tả hàm: Loại bỏ các thẻ HTML không mong muốn từ chuỗi đầu vào, bao gồm các thẻ <br>, <sup>, <sub> và các thẻ đã biết khác.
+Args:
+    s (str): Chuỗi đầu vào cần làm sạch. 
+
+                Chỉ đọc: False 
+#### Tên hàm: spaced_letters 
+
+                Decorator: [] 
+
+                Mô tả hàm: Kiểm tra xem chuỗi đầu vào có chứa các chữ cái được phân tách bằng khoảng trắng hay không.
+Args:
+    t (str): Chuỗi đầu vào cần kiểm tra. 
+
+                Chỉ đọc: False 
+#### Tên hàm: case_chaos 
+
+                Decorator: [] 
+
+                Mô tả hàm: Kiểm tra xem chuỗi đầu vào có chứa các chữ cái viết hoa không hợp lý hay không, ngoại trừ các từ được bảo lưu.
+Args:
+    t (str): Chuỗi đầu vào cần kiểm tra.
+    preserve (set): Tập hợp các từ được bảo lưu không bị coi là hỗn loạn chữ hoa 
+
+                Chỉ đọc: False 
+#### Tên hàm: norm_key 
+
+                Decorator: [] 
+
+                Mô tả hàm: Chuẩn hóa chuỗi đầu vào bằng cách loại bỏ các số và ký tự không phải chữ cái hoặc số, sau khi loại bỏ Markdown và chuyển đổi thành chữ thường.
+Args:
+    t (str): Chuỗi đầu vào cần chuẩn hóa. 
+
+                Chỉ đọc: False 
+#### Tên hàm: smart_title 
+
+                Decorator: [] 
+
+                Mô tả hàm: None 
+
+                Chỉ đọc: False 
+#### Tên hàm: strip_watermarks 
+
+                Decorator: [] 
+
+                Mô tả hàm: Nhận diện và loại bỏ các watermark (dấu hiệu nhận dạng) trong văn bản đầu vào dựa trên các mẫu URL phổ biến. Các watermark được xác định bằng cách đếm số lần xuất hiện của chúng và chỉ loại bỏ những watermark xuất hiện nhiều hơn hoặc bằng `min_count`. Các watermark bị loại bỏ sẽ được ghi lại trong nhật ký.
+Args:
+    text (str): Văn bản đầu vào cần xử lý.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    min_count (int): Ngưỡng số lần xuất hiện để xác định watermark cần loại bỏ. 
+
+                Chỉ đọc: False 
+#### Tên hàm: normalize 
+
+                Decorator: [] 
+
+                Mô tả hàm:     Chuẩn hóa văn bản đầu vào bằng cách thực hiện các bước sau:
+    1. Chuẩn hóa Unicode sang dạng NFC.
+    2. Thay thế các ký tự xuống dòng khác nhau bằng ký tự xuống dòng chuẩn "
+".
+    3. Loại bỏ các ký tự BOM và soft hyphen.
+    4. Thay thế các ligature (ký tự kết hợp) bằng các ký tự tương ứng.
+    5. Loại bỏ các ký tự không mong muốn như "(cid:136)" và các ký tự "(cid:...)" khác.
+    6. Loại bỏ các bình luận HTML.
+    7. Loại bỏ khoảng trắng thừa ở cuối mỗi dòng.
+    Args:
+        text (str): Văn bản đầu vào cần chuẩn hóa.
+     
+
+                Chỉ đọc: False 
+#### Tên hàm: parse 
+
+                Decorator: [] 
+
+                Mô tả hàm: Phân tích văn bản đầu vào thành các khối (blocks) dựa trên các loại khối khác nhau như heading, paragraph, code block và table. Mỗi khối được lưu trữ dưới dạng đối tượng Block với thông tin về loại khối, nội dung văn bản, cấp độ tiêu đề (nếu có), siêu dữ liệu và dòng nguồn.
+Args:
+    text (str): Văn bản đầu vào cần phân tích. 
+
+                Chỉ đọc: False 
+#### Tên hàm: table_rows 
+
+                Decorator: [] 
+
+                Mô tả hàm: Chuyển đổi văn bản của một khối bảng thành danh sách các hàng, mỗi hàng là danh sách các ô. Loại bỏ các hàng phân cách và làm sạch HTML nội tuyến trong các ô.
+Args:
+    b (Block): Khối bảng cần xử lý. 
+
+                Chỉ đọc: False 
+#### Tên hàm: toc_entry 
+
+                Decorator: [] 
+
+                Mô tả hàm: Phân tích một dòng văn bản từ mục lục (TOC) để xác định loại mục lục (section, chapter, part), số và tiêu đề. Nếu dòng không khớp với bất kỳ mẫu nào, trả về None.
+Args:
+    raw (str): Dòng văn bản từ mục lục cần phân tích. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_toc_plain 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xác định các đoạn văn bản liên tiếp trong văn bản đầu vào mà có thể là mục lục (TOC) dựa trên các mẫu số và tiêu đề. Nếu tìm thấy một chuỗi dài các đoạn văn bản phù hợp, chúng sẽ được chuyển đổi thành một khối TOC và các mục TOC sẽ được lưu trữ trong danh sách toc_entries.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    toc_entries (list): Danh sách để lưu trữ các mục TOC được tìm thấy. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_inject_headings 
+
+                Decorator: [] 
+
+                Mô tả hàm: Thêm các tiêu đề từ mục lục (TOC) vào danh sách các khối văn bản đầu vào nếu số lượng tiêu đề hiện tại ít hơn 30% số lượng mục TOC. Nếu một tiêu đề từ TOC chưa xuất hiện trong văn bản và không phải là tiêu đề giả mạo, nó sẽ được thêm vào danh sách các khối văn bản với thông tin cấp độ và siêu dữ liệu tương ứng.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    toc_entries (list): Danh sách các mục TOC được tìm thấy. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_tables 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xử lý các khối bảng trong danh sách các khối văn bản đầu vào. Nếu một bảng có nhiều hàng và có tỷ lệ cao các dòng phù hợp với mẫu mục lục (TOC), nó sẽ được coi là một bảng TOC và các mục TOC sẽ được thêm vào danh sách toc_entries. Nếu một bảng có nhiều hàng và có tỷ lệ cao các dòng là mã nguồn, nó sẽ được chuyển đổi thành một khối mã nguồn. Nếu một bảng có ít hàng, nó sẽ được tách ra thành các đoạn văn bản riêng biệt. Các bảng còn lại sẽ được giữ nguyên.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    lexicon (dict): Từ điển để lưu trữ các tiêu đề từ mục lục.
+    toc_entries (list): Danh sách các mục TOC được tìm thấy. 
+
+                Chỉ đọc: False 
+#### Tên hàm: opening_match 
+
+                Decorator: [] 
+
+                Mô tả hàm: Kiểm tra xem văn bản đầu vào có khớp với bất kỳ cụm từ mở đầu nào trong danh sách cụm từ cho trước hay không. Văn bản được chuẩn hóa bằng cách loại bỏ Markdown và chuyển đổi thành chữ thường trước khi so sánh. Nếu văn bản chứa các chữ cái được phân tách bằng khoảng trắng, nó sẽ được kiểm tra bằng cách loại bỏ khoảng trắng và so sánh với các cụm từ đã chuẩn hóa.
+Args:
+    text (str): Văn bản đầu vào cần kiểm tra.
+    phrases (list): Danh sách các cụm từ mở đầu để so sánh. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_front_matter 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xác định và loại bỏ phần mở đầu (front matter) của sách dựa trên các tiêu đề và cụm từ mở đầu. Nếu tìm thấy một tiêu đề phù hợp với các cụm từ mở đầu trong danh sách cấu hình, tất cả các khối trước tiêu đề đó sẽ bị loại bỏ. Nếu không tìm thấy tiêu đề phù hợp, tất cả các khối trước vị trí cuối cùng của mục lục (TOC) sẽ bị loại bỏ. Các tiêu đề từ phần mở đầu sẽ được thêm vào từ điển lexicon.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    lexicon (dict): Từ điển để lưu trữ các tiêu đề từ phần mở đầu.
+    cfg (dict): Cấu hình chứa các cụm từ mở đầu và tỷ lệ tối đa của phần mở đầu. 
+
+                Chỉ đọc: False 
+#### Tên hàm: is_fake_heading 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xác định xem một tiêu đề có phải là tiêu đề giả mạo hay không dựa trên các tiêu chí sau:
+1. Nếu tiêu đề đã được đánh số (numbered), nó không phải là tiêu đề giả mạo.
+2. Nếu tiêu đề chứa nhiều hơn 16 từ, nó được coi là tiêu đề giả mạo.
+3. Nếu tiêu đề chứa mã nguồn (theo mẫu CODE_IN_HEAD), nó được coi là tiêu đề giả mạo.
+4. Nếu tiêu đề chứa nhiều hơn 6 từ, bắt đầu bằng chữ thường và không khớp với mẫu LABEL, nó được coi là tiêu đề giả mạo.
+Args:
+    text (str): Văn bản tiêu đề cần kiểm tra.
+    numbered (bool): Cờ cho biết tiêu đề đã được đánh số hay chưa. 
+
+                Chỉ đọc: False 
+#### Tên hàm: heading_info 
+
+                Decorator: [] 
+
+                Mô tả hàm: Trích xuất thông tin từ một khối tiêu đề, bao gồm văn bản đã làm sạch, cờ in đậm, cờ in nghiêng và cờ in đậm + nghiêng.
+Args:
+    b (Block): Khối tiêu đề cần xử lý. 
+
+                Chỉ đọc: False 
+#### Tên hàm: segment 
+
+                Decorator: [] 
+
+                Mô tả hàm: Ngắt văn bản đã được chuẩn hóa (squashed) thành các từ dựa trên từ điển vocab và ánh xạ bề mặt surface. Sử dụng thuật toán lập trình động để tìm phân đoạn tối ưu dựa trên xác suất log của các từ trong vocab. Các từ có tần suất xuất hiện cao hơn sẽ được ưu tiên hơn.
+Args:
+    squashed (str): Văn bản đã được chuẩn hóa cần phân đoạn.
+    vocab (dict): Từ điển chứa các từ và tần suất xuất hiện của chúng.
+    surface (dict): Ánh xạ từ các từ đã chuẩn hóa sang dạng bề mặt của chúng. 
+
+                Chỉ đọc: False 
+#### Tên hàm: repair_split_words 
+
+                Decorator: [] 
+
+                Mô tả hàm: Sửa chữa các từ bị tách ra trong tiêu đề bằng cách kết hợp các từ liền kề nếu chúng xuất hiện trong từ điển vocab với tần suất đủ cao. Nếu một cặp từ liền kề có thể được kết hợp thành một từ hợp lệ, chúng sẽ được thay thế bằng từ hợp lệ đó.
+Args:
+    title (str): Tiêu đề cần sửa chữa.
+    vocab (dict): Từ điển chứa các từ và tần suất xuất hiện của chúng. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_headings 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xử lý các khối tiêu đề trong danh sách các khối văn bản đầu vào. Các tiêu đề sẽ được chuẩn hóa, kiểm tra xem có phải là tiêu đề giả mạo hay không, và nếu cần, sẽ được phân đoạn thành các từ hợp lệ dựa trên từ điển vocab. Các tiêu đề cũng sẽ được sửa chữa nếu có các từ bị tách ra. Kết quả là một danh sách các khối văn bản đã được xử lý với các tiêu đề hợp lệ.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    lexicon (dict): Từ điển để lưu trữ các tiêu đề từ phần mở đầu.
+    cfg (dict): Cấu hình chứa các từ được bảo lưu và các cài đặt khác. 
+
+                Chỉ đọc: False 
+#### Tên hàm: is_code_line 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xác định xem một dòng văn bản có phải là dòng mã nguồn hay không dựa trên các tiêu chí sau:
+1. Nếu dòng bắt đầu bằng "Listing" hoặc kết thúc bằng dấu chấm, dấu chấm than hoặc dấu hỏi và chứa ít nhất bốn từ liên tiếp, nó không được coi là dòng mã nguồn.
+2. Nếu dòng khớp với mẫu CODE_START, nó được coi là dòng mã nguồn trừ khi nó bắt đầu bằng "# " và chứa ít nhất bốn từ liên tiếp và có nhiều hơn 14 từ.
+3. Nếu dòng khớp với mẫu "_[^_].*_", nó không được coi là dòng mã nguồn.
+4. Nếu tỷ lệ ký tự đặc biệt trong dòng lớn hơn hoặc bằng 0.14 và dòng có ít nhất 8 ký tự và không chứa ít nhất bốn từ liên tiếp, nó được coi là dòng mã nguồn.
+Args:
+    s (str): Dòng văn bản cần kiểm tra. 
+
+                Chỉ đọc: False 
+#### Tên hàm: classify_fenced 
+
+                Decorator: [] 
+
+                Mô tả hàm: Phân loại văn bản được đặt trong khối fenced code block thành một trong ba loại: "code", "figure" hoặc "math". Quyết định dựa trên các tiêu chí sau:
+1. Nếu văn bản khớp với mẫu CODE_EVID, nó được phân loại là "code".
+2. Nếu văn bản chứa ít nhất ba thẻ <br> hoặc chứa ít nhất một thẻ <br> và có độ dài nhỏ hơn 30 ký tự, nó được phân loại là "figure".
+3. Nếu văn bản chứa ít nhất một thẻ <sup> hoặc <sub> hoặc chứa ít nhất hai cụm từ được đặt trong dấu gạch dưới (_), nó được phân loại là "math".
+4. Nếu không có tiêu chí nào ở trên được thỏa mãn, văn bản được phân loại là "code".
+Args:
+    text (str): Văn bản cần phân loại. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_code 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xử lý các khối mã nguồn trong danh sách các khối văn bản đầu vào. Các khối mã nguồn được xác định dựa trên các tiêu chí như fenced code blocks, các dòng văn bản có định dạng đặc biệt hoặc các đoạn văn bản có tỷ lệ ký tự đặc biệt cao. Các khối mã nguồn sẽ được phân loại và xử lý để đảm bảo rằng chúng được định dạng đúng cách và có ngôn ngữ lập trình phù hợp.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    cfg (dict): Cấu hình chứa các cài đặt liên quan đến xử lý mã nguồn. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_callouts 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xử lý các khối callout trong danh sách các khối văn bản đầu vào. Các callout được xác định dựa trên các nhãn callout được cung cấp trong cấu hình. Nếu một đoạn văn bản chứa nhãn callout, nó sẽ được chuyển đổi thành một khối callout với nội dung và nhãn tương ứng.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    cfg (dict): Cấu hình chứa các nhãn callout. 
+
+                Chỉ đọc: False 
+#### Tên hàm: is_figure_text 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xác định xem một đoạn văn bản có phải là văn bản hình ảnh (figure text) hay không dựa trên các tiêu chí sau:
+1. Nếu đoạn văn bản có ít hơn 20 từ, chứa ký tự "`", bắt đầu bằng "- " hoặc ">>>", hoặc khớp với mẫu "[a-z]{3,}[.,] [A-Za-z]", nó không được coi là văn bản hình ảnh.
+2. Nếu đoạn văn bản là một dòng mã nguồn, nó không được coi là văn bản hình ảnh.
+3. Nếu đoạn văn bản khớp với các mẫu "In [\d+]", "Out[\d+]", "<class", ">>>", "Traceback", "\d\s=\s\d", hoặc "\w\(\)", nó không được coi là văn bản hình ảnh.
+4. Nếu đoạn văn bản có ít hơn 3 từ hợp lệ (theo mẫu "[A-Za-z][A-Za-z\-]{2,}"), nó không được coi là văn bản hình ảnh.
+5. Nếu đoạn văn bản có ít nhất 4 số nguyên trùng lặp liên tiếp và tỷ lệ số nguyên trùng lặp so với tổng số từ lớn hơn hoặc bằng 0.1, nó được coi là văn bản hình ảnh.
+6. Nếu LOOSE_FIGURE_TEXT được đặt thành True, đoạn văn bản có ít nhất 20 từ và có ít nhất 20% cặp từ liên tiếp trùng lặp, nó được coi là văn bản hình ảnh.
+Args:
+    t (str): Đoạn văn bản cần kiểm tra. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_page_noise 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xử lý các khối văn bản để loại bỏ các đoạn văn bản không mong muốn như tiêu đề chạy, chân trang, URL, văn bản hình ảnh và các đoạn văn bản lặp lại. Các đoạn văn bản sẽ được kiểm tra dựa trên các tiêu chí như độ dài, tần suất xuất hiện, định dạng in nghiêng hoặc in đậm, và các mẫu regex cụ thể. Các đoạn văn bản không mong muốn sẽ bị loại bỏ khỏi danh sách khối văn bản đầu vào.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_join 
+
+                Decorator: [] 
+
+                Mô tả hàm: Thêm các đoạn văn bản liên tiếp thành một đoạn văn bản duy nhất nếu chúng không kết thúc bằng dấu câu kết thúc. Nếu một đoạn văn bản bắt đầu bằng một số hoặc một từ khóa như "Figure", "Table" hoặc "Algorithm", nó sẽ được giữ lại cho đến khi đoạn văn bản hiện tại kết thúc bằng dấu câu kết thúc. Các đoạn văn bản được giữ lại sẽ được thêm vào danh sách đầu ra khi gặp một đoạn văn bản mới hoặc khi đoạn văn bản hiện tại kết thúc bằng dấu câu kết thúc.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_html 
+
+                Decorator: [] 
+
+                Mô tả hàm: Xử lý các khối văn bản để loại bỏ các thẻ HTML inline và dehyphenate các từ bị ngắt quãng. Các khối văn bản có loại "para", "callout" hoặc "heading" sẽ được xử lý để loại bỏ các thẻ HTML inline. Ngoài ra, các từ bị ngắt quãng bằng dấu gạch nối sẽ được nối lại nếu từ tiếp theo không phải là một từ dừng như "and", "or", "the", hoặc "for". Các khối văn bản đã được xử lý sẽ được trả về.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ. 
+
+                Chỉ đọc: False 
+#### Tên hàm: stage_drop_sections 
+
+                Decorator: [] 
+
+                Mô tả hàm: Loại bỏ các phần không mong muốn từ danh sách các khối văn bản dựa trên các quy tắc được cung cấp trong cấu hình. Các quy tắc này xác định các cụm từ cần loại bỏ, cũng như các điều kiện bổ sung như việc loại bỏ chính xác hay loại bỏ đến cuối phần. Nếu một khối văn bản là tiêu đề và khớp với một trong các cụm từ cần loại bỏ, tất cả các khối văn bản tiếp theo sẽ bị bỏ qua cho đến khi gặp một tiêu đề có cấp độ bằng hoặc thấp hơn cấp độ của tiêu đề bị bỏ qua. Các khối văn bản đã được xử lý sẽ được trả về.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào.
+    log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    cfg (dict): Cấu hình chứa các quy tắc loại bỏ phần. 
+
+                Chỉ đọc: False 
+#### Tên hàm: render 
+
+                Decorator: [] 
+
+                Mô tả hàm: Chuyển đổi danh sách các khối văn bản thành một chuỗi văn bản Markdown. Mỗi khối văn bản sẽ được chuyển đổi dựa trên loại của nó: tiêu đề sẽ được chuyển đổi thành định dạng tiêu đề Markdown, khối mã nguồn sẽ được đặt trong cặp dấu ``` với ngôn ngữ tương ứng, và các khối callout sẽ được định dạng với ký hiệu > và nhãn tương ứng. Các khối văn bản khác sẽ được giữ nguyên. Kết quả cuối cùng là một chuỗi văn bản Markdown được nối từ các khối văn bản đã xử lý.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào. 
+
+                Chỉ đọc: False 
+#### Tên hàm: outline 
+
+                Decorator: [] 
+
+                Mô tả hàm: Tạo một danh sách các mục lục từ danh sách các khối văn bản. Mỗi mục lục sẽ chứa thông tin về cấp độ tiêu đề, tiêu đề, đường dẫn đến tiêu đề đó, số ký tự trong phần đó và số khối mã nguồn trong phần đó. Các mục lục sẽ được tạo ra dựa trên các khối tiêu đề trong danh sách các khối văn bản.
+Args:
+    blocks (list): Danh sách các khối văn bản đầu vào. 
+
+                Chỉ đọc: False 
+#### Tên hàm: retention 
+
+                Decorator: [] 
+
+                Mô tả hàm: Các dòng mã nguồn dài có nội dung bị thiếu trong kết quả đầu ra VÀ không được giải thích trong nhật ký kiểm tra.
+Args:
+    src_text (str): Văn bản nguồn ban đầu.
+    out_text (str): Văn bản đầu ra đã được xử lý.
+    audit (Audit): Đối tượng Audit chứa các mục kiểm tra. 
+
+                Chỉ đọc: False 
+#### Tên hàm: qa 
+
+                Decorator: [] 
+
+                Mô tả hàm: Thực hiện kiểm tra chất lượng (QA) trên văn bản đầu ra đã được xử lý. Các kiểm tra bao gồm việc xác định các dòng bị thiếu, tỷ lệ ký tự bị loại bỏ, số lượng tiêu đề theo cấp độ, số lượng phần trống, số lượng phần quá lớn, số lượng dòng nhiễu còn lại, số lượng tiêu đề có khoảng cách chữ cái, số lượng khối mã nguồn và các cảnh báo khác dựa trên các tiêu chí được cung cấp trong cấu hình. Kết quả QA sẽ được trả về dưới dạng một từ điển chứa trạng thái, cảnh báo và các chỉ số.
+Args:
+    chars_in (int): Số lượng ký tự trong văn bản đầu vào.
+    text_out (str): Văn bản đầu ra đã được xử lý.
+    blocks (list): Danh sách các khối văn bản đầu ra.
+    items (list): Danh sách các mục lục từ văn bản đầu ra.
+    audit (Audit): Đối tượng Audit chứa các mục kiểm tra.
+    cfg (dict): Cấu hình chứa các cài đặt liên quan đến QA.
+    src_text (str, optional): Văn bản nguồn ban đầu. Mặc định là chuỗi rỗng. 
+
+                Chỉ đọc: False 
+#### Tên hàm: profile 
+
+                Decorator: [] 
+
+                Mô tả hàm: Tạo hồ sơ thống kê cơ bản về văn bản đầu vào. Hồ sơ này bao gồm số lượng ký tự, số lượng dòng, số lượng tiêu đề theo cấp độ, số lượng khối fenced code, số lượng hàng trong bảng, số lượng số trang trần, số lượng tiêu đề có khoảng cách chữ cái, các thẻ HTML phổ biến nhất và tỷ lệ dòng trống.
+Args:
+    text (str): Văn bản đầu vào cần tạo hồ sơ. 
+
+                Chỉ đọc: False 
+#### Tên hàm: run 
+
+                Decorator: [] 
+
+                Mô tả hàm: Chạy toàn bộ quy trình làm sạch văn bản đầu vào. Quy trình này bao gồm các bước như loại bỏ watermark, chuẩn hóa văn bản, phân tích cú pháp, xử lý bảng, mục lục, thông tin đầu sách, tiêu đề, callouts, nhiễu trang, mã nguồn, ghép nối các đoạn văn bản và cuối cùng là tạo ra văn bản Markdown đã được làm sạch cùng với các mục lục và báo cáo QA.
+Args:
+    text (str): Văn bản đầu vào cần làm sạch.
+    cfg (dict): Cấu hình chứa các cài đặt liên quan đến quy trình làm sạch. 
+
+                Chỉ đọc: False 
+#### Tên hàm: clean_markdown 
+
+                Decorator: [] 
+
+                Mô tả hàm: Trả về nội dung Markdown đã được làm sạch để sử dụng cho quy trình nạp tài liệu của hệ thống RAG.
+Args:
+    text (str): Văn bản đầu vào cần làm sạch.
+    name (str): Tên của tệp đầu vào, được sử dụng để tạo thư mục đầu ra.
+    cfg (dict, optional): Cấu hình chứa các cài đặt liên quan đến quy trình làm sạch. Nếu không được cung cấp, sẽ sử dụng cấu hình mặc định. 
+
+                Chỉ đọc: False 
+#### Tên hàm: load_cfg 
+
+                Decorator: [] 
+
+                Mô tả hàm: Tải cấu hình từ tệp JSON nếu được cung cấp, hoặc sử dụng cấu hình mặc định nếu không có tệp. Cấu hình này sẽ được sử dụng trong quá trình làm sạch văn bản.
+Args:
+    path (str): Đường dẫn đến tệp JSON chứa cấu hình. Nếu không được cung cấp, sẽ sử dụng cấu hình mặc định. 
+
+                Chỉ đọc: False 
+#### Tên hàm: process 
+
+                Decorator: [] 
+
+                Mô tả hàm: Thực hiện toàn bộ quy trình làm sạch văn bản từ tệp đầu vào và lưu kết quả vào thư mục đầu ra. Quy trình này bao gồm việc đọc tệp đầu vào, chạy các bước làm sạch, và lưu các tệp kết quả như Markdown đã được làm sạch, mục lục, báo cáo QA và nhật ký kiểm tra.
+Args:
+    path (str): Đường dẫn đến tệp đầu vào cần làm sạch.
+    outdir (str): Thư mục đầu ra để lưu các tệp kết quả.
+    cfg (dict): Cấu hình chứa các cài đặt liên quan đến quy trình làm sạch. 
 
                 Chỉ đọc: False 
 ## Tên file: rag_project/src/config.py 
@@ -947,7 +1449,9 @@ Args:
                 Mô tả hàm: Tách danh sách văn bản Markdown thành các chunks nhỏ hơn dựa trên tiêu đề và cấu trúc Markdown.
 Args:
     texts: Danh sách các văn bản Markdown cần tách.
-    names: Danh sách tên tương ứng với mỗi văn bản (tùy chọn).  
+    names: Danh sách tên tương ứng với mỗi văn bản (tùy chọn). 
+    graphRAG: Tham số tùy chọn để kiểm tra sự tồn tại của Book trong Neo4j.
+    Split_book: Nếu True, chương trình sẽ tách file markdown dựa theo tên sách 
 
                 Chỉ đọc: False 
 ## Tên file: rag_project/src/__init__.py 
@@ -959,7 +1463,7 @@ Args:
             Các hàm lẻ trong file: [] 
 
             Chỉ đọc: False 
-## Tên file: rag_project/tests/query_data_test.py 
+## Tên file: rag_project/tests/split_book.py 
 
             Mô tả file: None 
 
@@ -968,7 +1472,7 @@ Args:
             Các hàm lẻ trong file: [] 
 
             Chỉ đọc: False 
-## Tên file: rag_project/tests/test_env.py 
+## Tên file: rag_project/tests/test_chunk_file.py 
 
             Mô tả file: None 
 
@@ -1025,7 +1529,7 @@ Args:
                 Mô tả hàm: None 
 
                 Chỉ đọc: False 
-## Tên file: rag_project/tests/translate.py 
+## Tên file: rag_project/tests/test_write.py 
 
             Mô tả file: None 
 
@@ -1034,6 +1538,29 @@ Args:
             Các hàm lẻ trong file: [] 
 
             Chỉ đọc: False 
+## Tên file: rag_project/tests/translate.py 
+
+            Mô tả file: None 
+
+            Các class trong file: [] 
+
+            Các hàm lẻ trong file: ['check_failed_chunks'] 
+
+            Chỉ đọc: False 
+#### Tên hàm: check_failed_chunks 
+
+                Decorator: [] 
+
+                Mô tả hàm: Kiểm tra các chunk trong file checkpoint.
+
+Args:
+    checkpoint_path: Đường dẫn file .pkl checkpoint.
+    show_success: Có hiển thị danh sách chunk thành công hay không.
+
+Returns:
+    dict: Thống kê và danh sách chunk theo trạng thái. 
+
+                Chỉ đọc: False 
 ## Tên file: rag_project/web/UI.py 
 
             Mô tả file: None 

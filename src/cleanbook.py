@@ -1,18 +1,7 @@
-#!/usr/bin/env python3
 """
-bookclean - generic cleaning pipeline for PDF->Markdown books (RAG / GraphRAG).
-
-    python bookclean.py book.md -o out/                 # one book
-    python bookclean.py --batch books/ -o out/          # many books
-    python bookclean.py book.md --profile               # only print the profile
-    python bookclean.py book.md -o out/ -c my_cfg.json  # override config
-
-Design: parse once into typed blocks, run small independent stages on the
-blocks, render, then run QA.  Every removal is written to an audit log.
-Outputs per book:  <name>.clean.md  <name>.outline.json
-                   <name>.report.json  <name>.dropped.jsonl
+bookclean: Công cụ để làm sạch và chuẩn hóa văn bản sách, loại bỏ các phần không mong muốn như watermark, mục lục, bảng, và các phần mở đầu. Nó cũng xác định các tiêu đề và phân tích cấu trúc của sách để tạo ra các khối văn bản có cấu trúc tốt hơn.
 """
-import argparse, collections, copy, json, os, re, statistics, sys, unicodedata
+import argparse, collections, copy, json, os, re, statistics, sys, unicodedata, math
 from dataclasses import dataclass, field
 
 # ----------------------------------------------------------------- config --
@@ -41,6 +30,15 @@ DEFAULT_CONFIG = {
 # ------------------------------------------------------------ data model --
 @dataclass
 class Block:
+    '''
+    Dữ liệu mỗi khối văn bản trong sách, bao gồm loại khối, nội dung văn bản, cấp độ tiêu đề, siêu dữ liệu và dòng nguồn.
+    Args:
+        kind (str): Loại khối văn bản (heading, para, code, table, callout).
+        text (str): Nội dung văn bản của khối.
+        level (int): Cấp độ tiêu đề (nếu là heading).
+        meta (dict): Siêu dữ liệu bổ sung cho khối.
+        line (int): Dòng nguồn trong tệp gốc.
+    '''
     kind: str                      # heading | para | code | table | callout
     text: str = ""
     level: int = 0
@@ -49,28 +47,71 @@ class Block:
 
 
 class Audit:
+    """
+    Ghi lại các hành động loại bỏ và thống kê trong quá trình xử lý sách.
+    Attributes:
+        items (list): Danh sách các mục ghi lại các hành động loại bỏ.
+        counts (collections.Counter): Bộ đếm thống kê các lý do loại bỏ.
+    """
     def __init__(self):
         self.items = []
         self.counts = collections.Counter()
 
     def drop(self, reason, text, line=0, end=None):
+        '''
+        Ghi lại một hành động loại bỏ với lý do, văn bản và dòng nguồn.
+        Args:
+            reason (str): Lý do loại bỏ.
+            text (str): Văn bản bị loại bỏ.
+            line (int): Dòng nguồn trong tệp gốc.
+            end (int, optional): Dòng kết thúc của văn bản bị loại bỏ. Nếu không cung cấp, sẽ sử dụng dòng bắt đầu.
+        '''
         self.counts[reason] += 1
         self.items.append({"reason": reason, "line": line, "end": end or line, "text": text[:200]})
 
     def note(self, reason, n=1):
+        """
+        Ghi lại một ghi chú thống kê với lý do và số lượng.
+        Args:
+            reason (str): Lý do ghi chú.
+            n (int): Số lượng ghi chú.
+        """
         self.counts[reason] += n
 
 
 # -------------------------------------------------------------- helpers ---
 WS = re.compile(r"\s+")
-def squash(s):  return re.sub(r"[^a-z0-9]", "", s.lower())
-def strip_md(s): return WS.sub(" ", re.sub(r"\*\*|~~|(?<!\w)_|_(?!\w)", "", s)).strip()
-def roman(s):   return bool(re.fullmatch(r"[ivxlc]{1,6}", s, re.I))
+def squash(s):
+    '''
+    Chuẩn hóa chuỗi bằng cách chuyển đổi tất cả các ký tự thành chữ thường và loại bỏ tất cả các ký tự không phải chữ cái hoặc số.
+    Args:
+        s (str): Chuỗi đầu vào cần chuẩn hóa.
+    '''  
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+def strip_md(s):
+    '''
+    Loại bỏ các ký hiệu Markdown từ chuỗi đầu vào, bao gồm các ký hiệu in đậm, gạch ngang và gạch dưới không được đặt trong từ.
+    Args:
+        s (str): Chuỗi đầu vào cần loại bỏ Markdown.
+    ''' 
+    return WS.sub(" ", re.sub(r"\*\*|~~|(?<!\w)_|_(?!\w)", "", s)).strip()
+def roman(s):
+    '''
+    Kiểm tra xem chuỗi đầu vào có phải là một số La Mã hợp lệ hay không.
+    Args:
+        s (str): Chuỗi đầu vào cần kiểm tra.
+    '''   
+    return bool(re.fullmatch(r"[ivxlc]{1,6}", s, re.I))
 
 LIGATURES = {"\ufb01": "fi", "\ufb02": "fl", "\ufb00": "ff", "\ufb03": "ffi", "\ufb04": "ffl"}
 KNOWN_TAGS = r"(?:br|sup|sub|mark)"
 
 def clean_inline_html(s):
+    '''
+    Loại bỏ các thẻ HTML không mong muốn từ chuỗi đầu vào, bao gồm các thẻ <br>, <sup>, <sub> và các thẻ đã biết khác.
+    Args:
+        s (str): Chuỗi đầu vào cần làm sạch.
+    '''
     s = re.sub(r"<br\s*/?>", " ", s)
     s = re.sub(r"<sup>(.*?)</sup>", r"^\1", s)
     s = re.sub(r"<sub>(.*?)</sub>", r"_\1", s)
@@ -78,6 +119,11 @@ def clean_inline_html(s):
     return WS.sub(" ", s).strip()
 
 def spaced_letters(t):
+    '''
+    Kiểm tra xem chuỗi đầu vào có chứa các chữ cái được phân tách bằng khoảng trắng hay không.
+    Args:
+        t (str): Chuỗi đầu vào cần kiểm tra.
+    '''
     toks = t.split()
     if len(toks) < 3: return False
     singles = sum(1 for k in toks if len(k) == 1 and k.isalpha())
@@ -88,6 +134,12 @@ def spaced_letters(t):
     return looks and long_share < 0.4
 
 def case_chaos(t, preserve):
+    '''
+    Kiểm tra xem chuỗi đầu vào có chứa các chữ cái viết hoa không hợp lý hay không, ngoại trừ các từ được bảo lưu.
+    Args:
+        t (str): Chuỗi đầu vào cần kiểm tra.
+        preserve (set): Tập hợp các từ được bảo lưu không bị coi là hỗn loạn chữ hoa
+    '''
     for w in re.findall(r"[A-Za-z]+", t):
         if w in preserve or w.isupper() or w.islower() or w.istitle() or re.fullmatch(r"[A-Z]{2,}s?", w): continue
         inner = sum(1 for c in w[1:] if c.isupper())
@@ -100,7 +152,11 @@ WRAPPED = re.compile(r"^(\*\*|_)(?!\s)(?P<t>.+?)(?<!\s)\1$")
 CHAPTER_LINE = re.compile(r"^(chapter|part|appendix)\s+[\dIVXivx]+\b", re.I)
 FOOTER = re.compile(r"(\u00a9|all rights reserved|copyright \(c\))", re.I)
 def norm_key(t):
-    """Page numbers become '#', but dotted section numbers (1.9) stay, so '1.9. Exercises' != '2.8. Exercises'."""
+    """
+    Chuẩn hóa chuỗi đầu vào bằng cách loại bỏ các số và ký tự không phải chữ cái hoặc số, sau khi loại bỏ Markdown và chuyển đổi thành chữ thường.
+    Args:
+        t (str): Chuỗi đầu vào cần chuẩn hóa.
+    """
     t = re.sub(r"(?<![\d.])\d+(?![\d.])", "#", strip_md(t).lower())
     return re.sub(r"[^a-z0-9#]", "", t)
 FILELIKE = re.compile(r"\w\.\w{1,4}$")
@@ -115,7 +171,13 @@ def smart_title(t, preserve):
 
 
 def strip_watermarks(text, log, min_count=20):
-    """Domain/URL tokens printed on every page (e.g. www.it-ebooks.info) are removed everywhere."""
+    """
+    Nhận diện và loại bỏ các watermark (dấu hiệu nhận dạng) trong văn bản đầu vào dựa trên các mẫu URL phổ biến. Các watermark được xác định bằng cách đếm số lần xuất hiện của chúng và chỉ loại bỏ những watermark xuất hiện nhiều hơn hoặc bằng `min_count`. Các watermark bị loại bỏ sẽ được ghi lại trong nhật ký.
+    Args:
+        text (str): Văn bản đầu vào cần xử lý.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+        min_count (int): Ngưỡng số lần xuất hiện để xác định watermark cần loại bỏ.
+    """
     cnt = collections.Counter(re.findall(r"www\.[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+", text))
     for tok, n in cnt.items():
         if n >= min_count:
@@ -125,6 +187,18 @@ def strip_watermarks(text, log, min_count=20):
 
 # ------------------------------------------------------- stage 0: ingest --
 def normalize(text):
+    '''
+    Chuẩn hóa văn bản đầu vào bằng cách thực hiện các bước sau:
+    1. Chuẩn hóa Unicode sang dạng NFC.
+    2. Thay thế các ký tự xuống dòng khác nhau bằng ký tự xuống dòng chuẩn "\n".
+    3. Loại bỏ các ký tự BOM và soft hyphen.
+    4. Thay thế các ligature (ký tự kết hợp) bằng các ký tự tương ứng.
+    5. Loại bỏ các ký tự không mong muốn như "(cid:136)" và các ký tự "(cid:...)" khác.
+    6. Loại bỏ các bình luận HTML.
+    7. Loại bỏ khoảng trắng thừa ở cuối mỗi dòng.
+    Args:
+        text (str): Văn bản đầu vào cần chuẩn hóa.
+    '''
     text = unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
     text = text.replace("\ufeff", "").replace("\u00ad", "")
     for a, b in LIGATURES.items(): text = text.replace(a, b)
@@ -137,6 +211,11 @@ def normalize(text):
 # --------------------------------------------------------- stage 1: parse --
 HEADING = re.compile(r"^(#{1,6}) (.*)$")
 def parse(text):
+    '''
+    Phân tích văn bản đầu vào thành các khối (blocks) dựa trên các loại khối khác nhau như heading, paragraph, code block và table. Mỗi khối được lưu trữ dưới dạng đối tượng Block với thông tin về loại khối, nội dung văn bản, cấp độ tiêu đề (nếu có), siêu dữ liệu và dòng nguồn.
+    Args:
+        text (str): Văn bản đầu vào cần phân tích.
+    '''
     lines, blocks, i = text.split("\n"), [], 0
     while i < len(lines):
         l = lines[i]
@@ -166,6 +245,11 @@ TOC_TAIL = re.compile(r"(?:(?:\. ?){3,}|\s)\**(?:\d{1,4}|[ivxlc]{1,6})\**$", re.
 LEAD = re.compile(r"^(?:(?:Part|Chapter|Appendix|Project)\s+\w+[:.]?\s*|\d+(?:\.\d+)*\.?\s+)", re.I)
 
 def table_rows(b):
+    '''
+    Chuyển đổi văn bản của một khối bảng thành danh sách các hàng, mỗi hàng là danh sách các ô. Loại bỏ các hàng phân cách và làm sạch HTML nội tuyến trong các ô.
+    Args:
+        b (Block): Khối bảng cần xử lý.
+    '''
     rows = []
     for r in b.text.split("\n"):
         if SEP_ROW.match(r.strip()): continue
@@ -178,7 +262,11 @@ ENTRY_CH = re.compile(r"^(?:Chapter\s+)?(?P<num>\d{1,2})[:.]?\s+(?P<title>[A-Z].
 ENTRY_PART = re.compile(r"^(?:Part\s+)?(?P<num>[IVXL]{1,5})[:.]?\s+(?P<title>[A-Z].*)$")
 
 def toc_entry(raw):
-    """'5.3 Array Indexing' -> ('section','5.3','Array Indexing'); None if not an entry."""
+    """
+    Phân tích một dòng văn bản từ mục lục (TOC) để xác định loại mục lục (section, chapter, part), số và tiêu đề. Nếu dòng không khớp với bất kỳ mẫu nào, trả về None.
+    Args:
+        raw (str): Dòng văn bản từ mục lục cần phân tích.
+    """
     t = re.sub(r"(?:\. ?){2,}.*$", "", raw)
     t = TOC_TAIL.sub("", t).strip(" .")
     for role, rx in (("section", ENTRY_SEC), ("chapter", ENTRY_CH), ("part", ENTRY_PART)):
@@ -187,7 +275,13 @@ def toc_entry(raw):
     return None
 
 def stage_toc_plain(blocks, log, toc_entries):
-    """TOC delivered as plain paragraphs: >=8 consecutive lines ending in page numbers."""
+    """
+    Xác định các đoạn văn bản liên tiếp trong văn bản đầu vào mà có thể là mục lục (TOC) dựa trên các mẫu số và tiêu đề. Nếu tìm thấy một chuỗi dài các đoạn văn bản phù hợp, chúng sẽ được chuyển đổi thành một khối TOC và các mục TOC sẽ được lưu trữ trong danh sách toc_entries.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+        toc_entries (list): Danh sách để lưu trữ các mục TOC được tìm thấy.
+    """
     out, i = [], 0
     while i < len(blocks):
         j = i
@@ -204,7 +298,13 @@ def stage_toc_plain(blocks, log, toc_entries):
     return out
 
 def stage_inject_headings(blocks, log, toc_entries):
-    """Headings lost by the converter: re-create them from TOC entries (first match, in order)."""
+    """
+    Thêm các tiêu đề từ mục lục (TOC) vào danh sách các khối văn bản đầu vào nếu số lượng tiêu đề hiện tại ít hơn 30% số lượng mục TOC. Nếu một tiêu đề từ TOC chưa xuất hiện trong văn bản và không phải là tiêu đề giả mạo, nó sẽ được thêm vào danh sách các khối văn bản với thông tin cấp độ và siêu dữ liệu tương ứng.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+        toc_entries (list): Danh sách các mục TOC được tìm thấy.
+    """
     if not toc_entries: return blocks
     n_head = sum(b.kind == "heading" for b in blocks)
     if n_head >= 0.3 * len(toc_entries): return blocks
@@ -242,7 +342,14 @@ def stage_inject_headings(blocks, log, toc_entries):
     return out
 
 def stage_tables(blocks, log, lexicon, toc_entries):
-    """Drop TOC tables (and harvest titles), unwrap 'fragment' tables, tidy real ones."""
+    """
+    Xử lý các khối bảng trong danh sách các khối văn bản đầu vào. Nếu một bảng có nhiều hàng và có tỷ lệ cao các dòng phù hợp với mẫu mục lục (TOC), nó sẽ được coi là một bảng TOC và các mục TOC sẽ được thêm vào danh sách toc_entries. Nếu một bảng có nhiều hàng và có tỷ lệ cao các dòng là mã nguồn, nó sẽ được chuyển đổi thành một khối mã nguồn. Nếu một bảng có ít hàng, nó sẽ được tách ra thành các đoạn văn bản riêng biệt. Các bảng còn lại sẽ được giữ nguyên.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+        lexicon (dict): Từ điển để lưu trữ các tiêu đề từ mục lục.
+        toc_entries (list): Danh sách các mục TOC được tìm thấy.
+    """
     out, toc_idx = [], []
     for b in blocks:
         if b.kind != "table": out.append(b); continue
@@ -273,14 +380,26 @@ def stage_tables(blocks, log, lexicon, toc_entries):
 
 
 def opening_match(text, phrases):
-    """Whole-word match ('part i' must not match 'Part II'); squashed match only for spaced-letter titles."""
+    """
+    Kiểm tra xem văn bản đầu vào có khớp với bất kỳ cụm từ mở đầu nào trong danh sách cụm từ cho trước hay không. Văn bản được chuẩn hóa bằng cách loại bỏ Markdown và chuyển đổi thành chữ thường trước khi so sánh. Nếu văn bản chứa các chữ cái được phân tách bằng khoảng trắng, nó sẽ được kiểm tra bằng cách loại bỏ khoảng trắng và so sánh với các cụm từ đã chuẩn hóa.
+    Args:
+        text (str): Văn bản đầu vào cần kiểm tra.
+        phrases (list): Danh sách các cụm từ mở đầu để so sánh.
+    """
     t = strip_md(text).lower()
     if spaced_letters(text):
         return any(squash(t).startswith(squash(p)) for p in phrases)
     return any(re.match(re.escape(p) + r"(?![a-z0-9])", t) for p in phrases)
 
 def stage_front_matter(blocks, log, lexicon, cfg):
-    """Cut everything before the first 'opening' heading that follows the TOC (with a safety cap)."""
+    """
+    Xác định và loại bỏ phần mở đầu (front matter) của sách dựa trên các tiêu đề và cụm từ mở đầu. Nếu tìm thấy một tiêu đề phù hợp với các cụm từ mở đầu trong danh sách cấu hình, tất cả các khối trước tiêu đề đó sẽ bị loại bỏ. Nếu không tìm thấy tiêu đề phù hợp, tất cả các khối trước vị trí cuối cùng của mục lục (TOC) sẽ bị loại bỏ. Các tiêu đề từ phần mở đầu sẽ được thêm vào từ điển lexicon.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+        lexicon (dict): Từ điển để lưu trữ các tiêu đề từ phần mở đầu.
+        cfg (dict): Cấu hình chứa các cụm từ mở đầu và tỷ lệ tối đa của phần mở đầu.
+    """
     n = len(blocks)
     toc_pos = [i for i, b in enumerate(blocks) if b.kind == "toc" and i < n * 0.25]
     start_from = (toc_pos[-1] + 1) if toc_pos else 0
@@ -312,7 +431,16 @@ CAPTION = re.compile(r"^(Listing|Figure|Table)\s+\d")
 
 CODE_IN_HEAD = re.compile(r"(\s=\s|==|\bimport\s|\bdef\s|>>>|\$\s|</?mark>|[{};]\s*$|\)\s*:\s*$|->|\bprint\(|\w\(.*,.*\))")
 def is_fake_heading(text, numbered):
-    """Converters sometimes promote flattened code / comments to headings."""
+    """
+    Xác định xem một tiêu đề có phải là tiêu đề giả mạo hay không dựa trên các tiêu chí sau:
+    1. Nếu tiêu đề đã được đánh số (numbered), nó không phải là tiêu đề giả mạo.
+    2. Nếu tiêu đề chứa nhiều hơn 16 từ, nó được coi là tiêu đề giả mạo.
+    3. Nếu tiêu đề chứa mã nguồn (theo mẫu CODE_IN_HEAD), nó được coi là tiêu đề giả mạo.
+    4. Nếu tiêu đề chứa nhiều hơn 6 từ, bắt đầu bằng chữ thường và không khớp với mẫu LABEL, nó được coi là tiêu đề giả mạo.
+    Args:
+        text (str): Văn bản tiêu đề cần kiểm tra.
+        numbered (bool): Cờ cho biết tiêu đề đã được đánh số hay chưa.
+    """
     if numbered: return False
     words = text.split()
     if len(words) > 16: return True
@@ -321,6 +449,11 @@ def is_fake_heading(text, numbered):
     return False
 
 def heading_info(b):
+    """
+    Trích xuất thông tin từ một khối tiêu đề, bao gồm văn bản đã làm sạch, cờ in đậm, cờ in nghiêng và cờ in đậm + nghiêng.
+    Args:
+        b (Block): Khối tiêu đề cần xử lý.
+    """
     raw = b.text
     bold = raw.startswith("**")
     italic_only = bool(re.fullmatch(r"_[^_].*_", raw.strip()))
@@ -329,8 +462,14 @@ def heading_info(b):
     return text, bold, bi, italic_only
 
 def segment(squashed, vocab, surface):
-    """Split 'generatingdata' into words that occur in the book itself (DP, max total log-frequency)."""
-    import math
+    """
+    Ngắt văn bản đã được chuẩn hóa (squashed) thành các từ dựa trên từ điển vocab và ánh xạ bề mặt surface. Sử dụng thuật toán lập trình động để tìm phân đoạn tối ưu dựa trên xác suất log của các từ trong vocab. Các từ có tần suất xuất hiện cao hơn sẽ được ưu tiên hơn.
+    Args:
+        squashed (str): Văn bản đã được chuẩn hóa cần phân đoạn.
+        vocab (dict): Từ điển chứa các từ và tần suất xuất hiện của chúng.
+        surface (dict): Ánh xạ từ các từ đã chuẩn hóa sang dạng bề mặt của chúng.
+    """
+
     total = sum(vocab.values()) or 1
     n = len(squashed); best = [(0.0, None)] + [(-1e9, None)] * n
     for i in range(1, n + 1):
@@ -346,6 +485,13 @@ def segment(squashed, vocab, surface):
     return [surface.get(w, w) for w in reversed(words)]
 
 def repair_split_words(title, vocab):
+    '''
+    Sửa chữa các từ bị tách ra trong tiêu đề bằng cách kết hợp các từ liền kề nếu chúng xuất hiện trong từ điển vocab với tần suất đủ cao. Nếu một cặp từ liền kề có thể được kết hợp thành một từ hợp lệ, chúng sẽ được thay thế bằng từ hợp lệ đó.
+    Args:
+        title (str): Tiêu đề cần sửa chữa.
+        vocab (dict): Từ điển chứa các từ và tần suất xuất hiện của chúng.
+
+    '''
     toks, out, i = title.split(), [], 0
     while i < len(toks):
         if i + 1 < len(toks) and toks[i + 1][:1].isupper() and toks[i + 1][1:].islower() and toks[i][:1].isalpha():
@@ -356,6 +502,14 @@ def repair_split_words(title, vocab):
     return " ".join(out)
 
 def stage_headings(blocks, log, lexicon, cfg):
+    """
+    Xử lý các khối tiêu đề trong danh sách các khối văn bản đầu vào. Các tiêu đề sẽ được chuẩn hóa, kiểm tra xem có phải là tiêu đề giả mạo hay không, và nếu cần, sẽ được phân đoạn thành các từ hợp lệ dựa trên từ điển vocab. Các tiêu đề cũng sẽ được sửa chữa nếu có các từ bị tách ra. Kết quả là một danh sách các khối văn bản đã được xử lý với các tiêu đề hợp lệ.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+        lexicon (dict): Từ điển để lưu trữ các tiêu đề từ phần mở đầu.
+        cfg (dict): Cấu hình chứa các từ được bảo lưu và các cài đặt khác.
+    """
     pres = set(cfg["preserve_words"])
     vocab = collections.Counter(w for b in blocks if b.kind == "para"
                                 for w in re.findall(r"[a-z][a-z\-]{2,}", b.text.lower()))
@@ -504,6 +658,15 @@ PROSE4 = re.compile(r"\b[a-z]{3,} [a-z]{3,} [a-z]{3,} [a-z]{3,}\b")
 BOLD_INLINE = re.compile(r"(?<!\S)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\S)")
 
 def is_code_line(s):
+    """
+    Xác định xem một dòng văn bản có phải là dòng mã nguồn hay không dựa trên các tiêu chí sau:
+    1. Nếu dòng bắt đầu bằng "Listing" hoặc kết thúc bằng dấu chấm, dấu chấm than hoặc dấu hỏi và chứa ít nhất bốn từ liên tiếp, nó không được coi là dòng mã nguồn.
+    2. Nếu dòng khớp với mẫu CODE_START, nó được coi là dòng mã nguồn trừ khi nó bắt đầu bằng "# " và chứa ít nhất bốn từ liên tiếp và có nhiều hơn 14 từ.
+    3. Nếu dòng khớp với mẫu "_[^_].*_", nó không được coi là dòng mã nguồn.
+    4. Nếu tỷ lệ ký tự đặc biệt trong dòng lớn hơn hoặc bằng 0.14 và dòng có ít nhất 8 ký tự và không chứa ít nhất bốn từ liên tiếp, nó được coi là dòng mã nguồn.
+    Args:
+        s (str): Dòng văn bản cần kiểm tra.
+    """
     s0 = BOLD_INLINE.sub(r"\1", s)
     if s0.startswith("Listing") or s0.endswith((".", "!", "?")) and PROSE4.search(s0) : return False
     if CODE_START.match(s0):
@@ -514,7 +677,15 @@ def is_code_line(s):
 
 CODE_EVID = re.compile(r"(^|\n)\s*(def |class |import |from \S+ import |print\(|for .+:|if .+:|while .+:|>>>|\$ |\w[\w.]*\s*=\s*[\w.]+\()")
 def classify_fenced(text):
-    """Converters sometimes fence figure OCR and display equations as code."""
+    """
+    Phân loại văn bản được đặt trong khối fenced code block thành một trong ba loại: "code", "figure" hoặc "math". Quyết định dựa trên các tiêu chí sau:
+    1. Nếu văn bản khớp với mẫu CODE_EVID, nó được phân loại là "code".
+    2. Nếu văn bản chứa ít nhất ba thẻ <br> hoặc chứa ít nhất một thẻ <br> và có độ dài nhỏ hơn 30 ký tự, nó được phân loại là "figure".
+    3. Nếu văn bản chứa ít nhất một thẻ <sup> hoặc <sub> hoặc chứa ít nhất hai cụm từ được đặt trong dấu gạch dưới (_), nó được phân loại là "math".
+    4. Nếu không có tiêu chí nào ở trên được thỏa mãn, văn bản được phân loại là "code".
+    Args:
+        text (str): Văn bản cần phân loại.
+    """
     if CODE_EVID.search(text): return "code"
     n_br = text.count("<br>")
     if n_br >= 3 or (n_br >= 1 and len(text) < 30): return "figure"      # real code never contains <br>
@@ -522,6 +693,13 @@ def classify_fenced(text):
     return "code"
 
 def stage_code(blocks, log, cfg):
+    """
+    Xử lý các khối mã nguồn trong danh sách các khối văn bản đầu vào. Các khối mã nguồn được xác định dựa trên các tiêu chí như fenced code blocks, các dòng văn bản có định dạng đặc biệt hoặc các đoạn văn bản có tỷ lệ ký tự đặc biệt cao. Các khối mã nguồn sẽ được phân loại và xử lý để đảm bảo rằng chúng được định dạng đúng cách và có ngôn ngữ lập trình phù hợp.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+        cfg (dict): Cấu hình chứa các cài đặt liên quan đến xử lý mã nguồn.
+    """
     out = []
     for b in blocks:
         if b.kind == "code" and b.meta.get("fenced"):
@@ -558,6 +736,13 @@ def stage_code(blocks, log, cfg):
 
 # ---------------------------------------- stage 5: callouts + page noise ---
 def stage_callouts(blocks, log, cfg):
+    '''
+    Xử lý các khối callout trong danh sách các khối văn bản đầu vào. Các callout được xác định dựa trên các nhãn callout được cung cấp trong cấu hình. Nếu một đoạn văn bản chứa nhãn callout, nó sẽ được chuyển đổi thành một khối callout với nội dung và nhãn tương ứng.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+        cfg (dict): Cấu hình chứa các nhãn callout.
+    '''
     labels, out, i = set(cfg["callout_labels"]), [], 0
     while i < len(blocks):
         b = blocks[i]
@@ -575,8 +760,17 @@ ADORN_B = re.compile(r"^(?P<t>[^\d*].{0,60}?)\s+\**(?:\d{1,4}|[ivxlc]{1,6})\**$"
 
 LOOSE_FIGURE_TEXT = False      # True: also drop lines with heavily repeated word pairs (many false positives on program output)
 def is_figure_text(t):
-    """OCR text of a plot. Conservative signature: axis tick labels printed twice ('45 45 40 40 35 35').
-    Never based on 'many numbers' alone - real output, tables and reports look like that too."""
+    """
+    Xác định xem một đoạn văn bản có phải là văn bản hình ảnh (figure text) hay không dựa trên các tiêu chí sau:
+    1. Nếu đoạn văn bản có ít hơn 20 từ, chứa ký tự "`", bắt đầu bằng "- " hoặc ">>>", hoặc khớp với mẫu "[a-z]{3,}[.,] [A-Za-z]", nó không được coi là văn bản hình ảnh.
+    2. Nếu đoạn văn bản là một dòng mã nguồn, nó không được coi là văn bản hình ảnh.
+    3. Nếu đoạn văn bản khớp với các mẫu "In [\\d+]", "Out[\\d+]", "<class", ">>>", "Traceback", "\\d\\s=\\s\\d", hoặc "\\w\\(\\)", nó không được coi là văn bản hình ảnh.
+    4. Nếu đoạn văn bản có ít hơn 3 từ hợp lệ (theo mẫu "[A-Za-z][A-Za-z\\-]{2,}"), nó không được coi là văn bản hình ảnh.
+    5. Nếu đoạn văn bản có ít nhất 4 số nguyên trùng lặp liên tiếp và tỷ lệ số nguyên trùng lặp so với tổng số từ lớn hơn hoặc bằng 0.1, nó được coi là văn bản hình ảnh.
+    6. Nếu LOOSE_FIGURE_TEXT được đặt thành True, đoạn văn bản có ít nhất 20 từ và có ít nhất 20% cặp từ liên tiếp trùng lặp, nó được coi là văn bản hình ảnh.
+    Args:
+        t (str): Đoạn văn bản cần kiểm tra.
+    """
     toks = t.split()
     if len(toks) < 20 or "`" in t or t.startswith(("- ", ">>>")) or re.search(r"[a-z]{3,}[.,] [A-Za-z]", t): return False
     if is_code_line(t): return False
@@ -590,6 +784,12 @@ def is_figure_text(t):
     return False
 
 def stage_page_noise(blocks, log):
+    """
+    Xử lý các khối văn bản để loại bỏ các đoạn văn bản không mong muốn như tiêu đề chạy, chân trang, URL, văn bản hình ảnh và các đoạn văn bản lặp lại. Các đoạn văn bản sẽ được kiểm tra dựa trên các tiêu chí như độ dài, tần suất xuất hiện, định dạng in nghiêng hoặc in đậm, và các mẫu regex cụ thể. Các đoạn văn bản không mong muốn sẽ bị loại bỏ khỏi danh sách khối văn bản đầu vào.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    """
     paras = [b for b in blocks if b.kind == "para"]
     for b in paras: b.meta["m"] = clean_inline_html(b.text)
     def key_of(text):
@@ -645,6 +845,12 @@ def stage_page_noise(blocks, log):
 END_PUNCT = re.compile(r"[.!?:;)\"\u201d\u2019\]`]$")
 FLOAT = re.compile(r"^(>\s*\d+\S|(Figure|Table|Algorithm)\s+\d+(\.\d+)?:)")
 def stage_join(blocks, log):
+    '''
+    Thêm các đoạn văn bản liên tiếp thành một đoạn văn bản duy nhất nếu chúng không kết thúc bằng dấu câu kết thúc. Nếu một đoạn văn bản bắt đầu bằng một số hoặc một từ khóa như "Figure", "Table" hoặc "Algorithm", nó sẽ được giữ lại cho đến khi đoạn văn bản hiện tại kết thúc bằng dấu câu kết thúc. Các đoạn văn bản được giữ lại sẽ được thêm vào danh sách đầu ra khi gặp một đoạn văn bản mới hoặc khi đoạn văn bản hiện tại kết thúc bằng dấu câu kết thúc.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    '''
     out, held = [], []
     for b in blocks:
         open_para = out and out[-1].kind == "para" and not END_PUNCT.search(out[-1].text) and not out[-1].text.startswith(">")
@@ -666,6 +872,12 @@ def stage_join(blocks, log):
 
 DEHYPH = re.compile(r"([a-z]{2})- ([a-z]{3,})")
 def stage_html(blocks, log):
+    '''
+    Xử lý các khối văn bản để loại bỏ các thẻ HTML inline và dehyphenate các từ bị ngắt quãng. Các khối văn bản có loại "para", "callout" hoặc "heading" sẽ được xử lý để loại bỏ các thẻ HTML inline. Ngoài ra, các từ bị ngắt quãng bằng dấu gạch nối sẽ được nối lại nếu từ tiếp theo không phải là một từ dừng như "and", "or", "the", hoặc "for". Các khối văn bản đã được xử lý sẽ được trả về.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    '''
     for b in blocks:
         if b.kind in ("para", "callout", "heading"): b.text = clean_inline_html(b.text)
         if b.kind in ("para", "callout"):
@@ -674,6 +886,13 @@ def stage_html(blocks, log):
     return blocks
 
 def stage_drop_sections(blocks, log, cfg):
+    '''
+    Loại bỏ các phần không mong muốn từ danh sách các khối văn bản dựa trên các quy tắc được cung cấp trong cấu hình. Các quy tắc này xác định các cụm từ cần loại bỏ, cũng như các điều kiện bổ sung như việc loại bỏ chính xác hay loại bỏ đến cuối phần. Nếu một khối văn bản là tiêu đề và khớp với một trong các cụm từ cần loại bỏ, tất cả các khối văn bản tiếp theo sẽ bị bỏ qua cho đến khi gặp một tiêu đề có cấp độ bằng hoặc thấp hơn cấp độ của tiêu đề bị bỏ qua. Các khối văn bản đã được xử lý sẽ được trả về.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+        cfg (dict): Cấu hình chứa các quy tắc loại bỏ phần.
+    '''
     rules = [(squash(r["phrase"]), r.get("exact", False), r.get("to_end", False)) for r in cfg["drop_sections"]]
     if cfg["drop_further_reading"]: rules.append((squash("further reading"), False, False))
     out, skip, skip_level, to_end = [], False, 0, False
@@ -691,6 +910,11 @@ def stage_drop_sections(blocks, log, cfg):
 
 # -------------------------------------------------------- render + outline --
 def render(blocks):
+    '''
+    Chuyển đổi danh sách các khối văn bản thành một chuỗi văn bản Markdown. Mỗi khối văn bản sẽ được chuyển đổi dựa trên loại của nó: tiêu đề sẽ được chuyển đổi thành định dạng tiêu đề Markdown, khối mã nguồn sẽ được đặt trong cặp dấu ``` với ngôn ngữ tương ứng, và các khối callout sẽ được định dạng với ký hiệu > và nhãn tương ứng. Các khối văn bản khác sẽ được giữ nguyên. Kết quả cuối cùng là một chuỗi văn bản Markdown được nối từ các khối văn bản đã xử lý.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+    '''
     parts = []
     for b in blocks:
         if b.kind == "heading": parts.append("#" * b.level + " " + b.text)
@@ -700,6 +924,11 @@ def render(blocks):
     return "\n\n".join(parts) + "\n"
 
 def outline(blocks):
+    '''
+    Tạo một danh sách các mục lục từ danh sách các khối văn bản. Mỗi mục lục sẽ chứa thông tin về cấp độ tiêu đề, tiêu đề, đường dẫn đến tiêu đề đó, số ký tự trong phần đó và số khối mã nguồn trong phần đó. Các mục lục sẽ được tạo ra dựa trên các khối tiêu đề trong danh sách các khối văn bản.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+    '''
     items, stack, cur = [], [], None
     for b in blocks:
         if b.kind == "heading":
@@ -715,7 +944,11 @@ def outline(blocks):
 
 # ------------------------------------------------------------------- QA ---
 def retention(src_text, out_text, audit):
-    """Long source lines whose content is missing from the output AND not explained by the audit log."""
+    """Các dòng mã nguồn dài có nội dung bị thiếu trong kết quả đầu ra VÀ không được giải thích trong nhật ký kiểm tra.
+    Args:
+        src_text (str): Văn bản nguồn ban đầu.
+        out_text (str): Văn bản đầu ra đã được xử lý.
+        audit (Audit): Đối tượng Audit chứa các mục kiểm tra."""
     out_sq = squash(out_text)
     logged = set()
     for it in audit.items: logged.update(range(it["line"], it["end"] + 1))
@@ -728,6 +961,17 @@ def retention(src_text, out_text, audit):
     return missing
 
 def qa(chars_in, text_out, blocks, items, audit, cfg, src_text=""):
+    """
+    Thực hiện kiểm tra chất lượng (QA) trên văn bản đầu ra đã được xử lý. Các kiểm tra bao gồm việc xác định các dòng bị thiếu, tỷ lệ ký tự bị loại bỏ, số lượng tiêu đề theo cấp độ, số lượng phần trống, số lượng phần quá lớn, số lượng dòng nhiễu còn lại, số lượng tiêu đề có khoảng cách chữ cái, số lượng khối mã nguồn và các cảnh báo khác dựa trên các tiêu chí được cung cấp trong cấu hình. Kết quả QA sẽ được trả về dưới dạng một từ điển chứa trạng thái, cảnh báo và các chỉ số.
+    Args:
+        chars_in (int): Số lượng ký tự trong văn bản đầu vào.
+        text_out (str): Văn bản đầu ra đã được xử lý.
+        blocks (list): Danh sách các khối văn bản đầu ra.
+        items (list): Danh sách các mục lục từ văn bản đầu ra.
+        audit (Audit): Đối tượng Audit chứa các mục kiểm tra.
+        cfg (dict): Cấu hình chứa các cài đặt liên quan đến QA.
+        src_text (str, optional): Văn bản nguồn ban đầu. Mặc định là chuỗi rỗng.
+    """
     w, m = [], {}
     miss = retention(src_text, text_out, audit) if src_text else []
     m["unexplained_missing_lines"] = len(miss); m["missing_samples"] = miss[:5]
@@ -772,6 +1016,11 @@ def qa(chars_in, text_out, blocks, items, audit, cfg, src_text=""):
 
 # --------------------------------------------------------------- profile ---
 def profile(text):
+    '''
+    Tạo hồ sơ thống kê cơ bản về văn bản đầu vào. Hồ sơ này bao gồm số lượng ký tự, số lượng dòng, số lượng tiêu đề theo cấp độ, số lượng khối fenced code, số lượng hàng trong bảng, số lượng số trang trần, số lượng tiêu đề có khoảng cách chữ cái, các thẻ HTML phổ biến nhất và tỷ lệ dòng trống.
+    Args:
+        text (str): Văn bản đầu vào cần tạo hồ sơ.
+    '''
     t = normalize(text); L = t.split("\n")
     hs = [HEADING.match(l) for l in L]
     return {
@@ -788,6 +1037,12 @@ def profile(text):
 
 # -------------------------------------------------------------- pipeline ---
 def run(text, cfg):
+    '''
+    Chạy toàn bộ quy trình làm sạch văn bản đầu vào. Quy trình này bao gồm các bước như loại bỏ watermark, chuẩn hóa văn bản, phân tích cú pháp, xử lý bảng, mục lục, thông tin đầu sách, tiêu đề, callouts, nhiễu trang, mã nguồn, ghép nối các đoạn văn bản và cuối cùng là tạo ra văn bản Markdown đã được làm sạch cùng với các mục lục và báo cáo QA.
+    Args:
+        text (str): Văn bản đầu vào cần làm sạch.
+        cfg (dict): Cấu hình chứa các cài đặt liên quan đến quy trình làm sạch.
+    '''
     audit, lexicon, toc_entries = Audit(), {}, []
     t = strip_watermarks(normalize(text), audit)
     blocks = parse(t)
@@ -808,7 +1063,12 @@ def run(text, cfg):
 
 
 def clean_markdown(text, name, cfg=None):
-    """Return cleaned Markdown for use by the RAG document-ingestion pipeline."""
+    """Trả về nội dung Markdown đã được làm sạch để sử dụng cho quy trình nạp tài liệu của hệ thống RAG.
+    Args:
+        text (str): Văn bản đầu vào cần làm sạch.
+        name (str): Tên của tệp đầu vào, được sử dụng để tạo thư mục đầu ra.
+        cfg (dict, optional): Cấu hình chứa các cài đặt liên quan đến quy trình làm sạch. Nếu không được cung cấp, sẽ sử dụng cấu hình mặc định.
+    """
     settings = copy.deepcopy(DEFAULT_CONFIG)
     name = os.path.splitext(os.path.basename(name))[0]
     if cfg:
@@ -834,12 +1094,24 @@ def clean_markdown(text, name, cfg=None):
 
 
 def load_cfg(path):
+    '''
+    Tải cấu hình từ tệp JSON nếu được cung cấp, hoặc sử dụng cấu hình mặc định nếu không có tệp. Cấu hình này sẽ được sử dụng trong quá trình làm sạch văn bản.
+    Args:
+        path (str): Đường dẫn đến tệp JSON chứa cấu hình. Nếu không được cung cấp, sẽ sử dụng cấu hình mặc định.
+    '''
     cfg = copy.deepcopy(DEFAULT_CONFIG)
     if path:
         with open(path, encoding="utf-8") as f: cfg.update(json.load(f))
     return cfg
 
 def process(path, outdir, cfg):
+    '''
+    Thực hiện toàn bộ quy trình làm sạch văn bản từ tệp đầu vào và lưu kết quả vào thư mục đầu ra. Quy trình này bao gồm việc đọc tệp đầu vào, chạy các bước làm sạch, và lưu các tệp kết quả như Markdown đã được làm sạch, mục lục, báo cáo QA và nhật ký kiểm tra.
+    Args:
+        path (str): Đường dẫn đến tệp đầu vào cần làm sạch.
+        outdir (str): Thư mục đầu ra để lưu các tệp kết quả.
+        cfg (dict): Cấu hình chứa các cài đặt liên quan đến quy trình làm sạch.
+    '''
     name = os.path.splitext(os.path.basename(path))[0]
     with open(path, encoding="utf-8", errors="replace") as f: text = f.read()
     out, items, report, audit = run(text, cfg)
