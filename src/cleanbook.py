@@ -1,7 +1,9 @@
 """
-bookclean: Công cụ để làm sạch và chuẩn hóa văn bản sách, loại bỏ các phần không mong muốn như watermark, mục lục, bảng, và các phần mở đầu. Nó cũng xác định các tiêu đề và phân tích cấu trúc của sách để tạo ra các khối văn bản có cấu trúc tốt hơn.
+cleanbook: Công cụ làm sạch và chuẩn hóa văn bản Markdown được chuyển từ PDF của sách (phục vụ RAG / GraphRAG).
+Quy trình phân tích văn bản một lần thành các khối có kiểu (heading, para, code, table, callout), chạy lần lượt các stage nhỏ trên các khối (loại watermark, mục lục, chỉ mục, header/footer lặp, số trang; khôi phục heading từ mục lục; bọc code; nối đoạn bị ngắt trang...), render lại thành Markdown rồi kiểm tra chất lượng (QA). Mọi nội dung bị loại bỏ đều được ghi vào nhật ký (Audit).
+Điểm tích hợp chính: clean_markdown(text, name, cfg=None), ghi kết quả vào ./data/md/<name>/ gồm clean.md, outline.json, report.json và dropped.jsonl.
 """
-import argparse, collections, copy, json, os, re, statistics, sys, unicodedata, math
+import collections, copy, json, math, os, re, statistics, unicodedata
 from dataclasses import dataclass, field
 
 # ----------------------------------------------------------------- config --
@@ -20,8 +22,10 @@ DEFAULT_CONFIG = {
     "preserve_words": ["PostgreSQL", "MySQL", "JavaScript", "GitHub", "NumPy", "SciPy",
                        "PyCharm", "PyPI", "ModelForm", "macOS", "iOS", "IPython"],
     "code_lang": "python",
+    "drop_to_end_min_position": 0.7,      # 'to_end' rules only apply in the last 30% of the book
+    "drop_section_max_ratio": 0.08,       # a section matching a drop rule is kept if it is larger than 8% of the book
     "front_matter_max_ratio": 0.08,       # no TOC found: never cut more than 8% of blocks
-    "front_matter_max_ratio_toc": 0.25,   # TOC found: allow up to 25%
+    "front_matter_max_ratio_toc": 0.12,   # TOC found: allow up to 12%
     "drop_further_reading": False,   # drop "Further Reading" sections (URLs, refs)
     "max_removed_ratio": 0.30,       # QA warning threshold
     "max_section_chars": 8000,       # QA warning threshold
@@ -50,16 +54,18 @@ class Audit:
     """
     Ghi lại các hành động loại bỏ và thống kê trong quá trình xử lý sách.
     Attributes:
-        items (list): Danh sách các mục ghi lại các hành động loại bỏ.
+        items (list): Danh sách các mục ghi lại các hành động loại bỏ (lý do, dòng nguồn, số ký tự, nội dung rút gọn).
         counts (collections.Counter): Bộ đếm thống kê các lý do loại bỏ.
+        chars (collections.Counter): Tổng số ký tự nguồn bị loại bỏ theo từng lý do, dùng để phát hiện việc cắt quá mức trong QA.
     """
     def __init__(self):
         self.items = []
         self.counts = collections.Counter()
+        self.chars = collections.Counter()      # source characters removed per reason (over-cut gate in QA)
 
     def drop(self, reason, text, line=0, end=None):
         '''
-        Ghi lại một hành động loại bỏ với lý do, văn bản và dòng nguồn.
+        Ghi lại một hành động loại bỏ với lý do, văn bản và dòng nguồn. Số ký tự thật của văn bản bị loại bỏ được cộng vào self.chars trước khi văn bản bị rút gọn còn 200 ký tự trong nhật ký.
         Args:
             reason (str): Lý do loại bỏ.
             text (str): Văn bản bị loại bỏ.
@@ -67,7 +73,19 @@ class Audit:
             end (int, optional): Dòng kết thúc của văn bản bị loại bỏ. Nếu không cung cấp, sẽ sử dụng dòng bắt đầu.
         '''
         self.counts[reason] += 1
-        self.items.append({"reason": reason, "line": line, "end": end or line, "text": text[:200]})
+        self.chars[reason] += len(text)
+        self.items.append({"reason": reason, "line": line, "end": end or line, "chars": len(text), "text": text[:200]})
+
+    def keep(self, reason, text, line=0):
+        """
+        Ghi lại một nội dung đáng lẽ bị loại bỏ nhưng được GIỮ LẠI vì vượt giới hạn an toàn. Không cộng vào self.chars.
+        Args:
+            reason (str): Lý do giữ lại.
+            text (str): Văn bản (thường là tiêu đề) được giữ lại.
+            line (int): Dòng nguồn trong tệp gốc.
+        """
+        self.counts[reason] += 1
+        self.items.append({"reason": reason, "line": line, "end": line, "chars": 0, "text": text[:200]})
 
     def note(self, reason, n=1):
         """
@@ -104,7 +122,7 @@ def roman(s):
     return bool(re.fullmatch(r"[ivxlc]{1,6}", s, re.I))
 
 LIGATURES = {"\ufb01": "fi", "\ufb02": "fl", "\ufb00": "ff", "\ufb03": "ffi", "\ufb04": "ffl"}
-KNOWN_TAGS = r"(?:br|sup|sub|mark)"
+KNOWN_TAGS = r"(?:br|sup|sub|mark|u)"
 
 def clean_inline_html(s):
     '''
@@ -124,6 +142,7 @@ def spaced_letters(t):
     Args:
         t (str): Chuỗi đầu vào cần kiểm tra.
     '''
+    if re.match(r"^\d+(?:\.\d+)+\s", t): return False                 # numbered headings are never spaced display titles
     toks = t.split()
     if len(toks) < 3: return False
     singles = sum(1 for k in toks if len(k) == 1 and k.isalpha())
@@ -162,6 +181,12 @@ def norm_key(t):
 FILELIKE = re.compile(r"\w\.\w{1,4}$")
 SMALL = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "with", "vs"}
 def smart_title(t, preserve):
+    """
+    Chuyển một tiêu đề về dạng Title Case: viết hoa chữ cái đầu của mỗi từ, giữ nguyên các từ nối ngắn (a, an, and, of, the...) ở dạng chữ thường (trừ từ đầu tiên), giữ nguyên các từ trong danh sách bảo lưu và các từ viết tắt toàn chữ hoa (API, IDEs...).
+    Args:
+        t (str): Tiêu đề cần chuyển đổi.
+        preserve (set): Tập hợp các từ cần giữ nguyên chữ hoa chữ thường.
+    """
     out = []
     for i, w in enumerate(t.split()):
         if w in preserve or re.fullmatch(r"[A-Z]{2,}s?", w): out.append(w); continue
@@ -242,7 +267,7 @@ def parse(text):
 # --------------------------------------------- stage 2: tables / TOC ------
 SEP_ROW = re.compile(r"^\|[\s\-:|]+\|?$")
 TOC_TAIL = re.compile(r"(?:(?:\. ?){3,}|\s)\**(?:\d{1,4}|[ivxlc]{1,6})\**$", re.I)
-LEAD = re.compile(r"^(?:(?:Part|Chapter|Appendix|Project)\s+\w+[:.]?\s*|\d+(?:\.\d+)*\.?\s+)", re.I)
+LEAD = re.compile(r"^(?:(?:Part|Chapter|Appendix|Project)\s+(?:[IVXLC]+|\d+|[A-Z])\b[:.]?\s*|\d+(?:\.\d+)*\.?\s+)", re.I)
 
 def table_rows(b):
     '''
@@ -274,9 +299,58 @@ def toc_entry(raw):
         if m and len(m["title"]) > 2: return role, m["num"], m["title"].strip()
     return None
 
+def is_toc_line(t):
+    """
+    Kiểm tra một dòng văn bản có phải là dòng của mục lục dạng text thường hay không. Một dòng mục lục phải có dấu chấm dẫn (. . . .) hoặc là một mục có số chương/số mục (ví dụ "5.3 Array Indexing", "IV Matrices") kèm số trang ở cuối. Chỉ kiểm tra "kết thúc bằng một con số" là không đủ vì code, bảng số liệu và chỉ mục cuối sách cũng khớp mẫu đó.
+    Args:
+        t (str): Dòng văn bản cần kiểm tra.
+    """
+    if len(t) >= 120: return False
+    if re.search(r"(?:\. ?){3,}", t): return True
+    return bool(TOC_TAIL.search(t) and toc_entry(t))
+
+INDEX_LINE = re.compile(r"^[A-Za-z][^\n]{1,60}?(?:,\s*\d+(?:[\u2013\-]\d+)?)+\s*$")
+def stage_index_entries(blocks, log):
+    """
+    Loại bỏ chỉ mục (index) cuối sách, gồm các dòng dạng "Reed, Bruce, 400" hoặc "local, 23-25, 46". Chỉ áp dụng cho các đoạn có ít nhất 8 dòng liên tiếp nằm trong 20% cuối của tài liệu. Các dòng bị loại bỏ được ghi vào nhật ký với lý do "index_entries".
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+        log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
+    """
+    n, out, i = len(blocks), [], 0
+    while i < n:
+        j = i
+        while i >= n * 0.8 and j < n and blocks[j].kind == "para" and INDEX_LINE.match(blocks[j].text): j += 1
+        if j - i >= 8:
+            for b in blocks[i:j]: log.drop("index_entries", b.text, b.line)
+            i = j
+        else: out.append(blocks[i]); i += 1
+    return out
+
+TOC_ENTRY_START = re.compile(r"^(?:(?:Chapter|Part)\s+[\dIVXLC]+|\d+(?:\.\d+)*)\.?\s+\S")
+def toc_line_at(blocks, k):
+    """
+    Kiểm tra khối thứ k có phải là một dòng mục lục hay không, kể cả khi tiêu đề mục bị xuống dòng (ví dụ "1.2 Scope, Terminology, Prediction," rồi "and Data 5"). Một dòng bắt đầu bằng số mục nhưng chưa có số trang sẽ được ghép với tối đa 2 dòng tiếp theo.
+    Args:
+        blocks (list): Danh sách các khối văn bản.
+        k (int): Chỉ số khối cần kiểm tra.
+    Returns:
+        tuple: (số khối đã dùng, văn bản mục đã ghép) hoặc None nếu không phải dòng mục lục.
+    """
+    b = blocks[k]
+    if b.kind != "para": return None
+    if is_toc_line(b.text): return 1, b.text
+    if TOC_ENTRY_START.match(b.text) and not TOC_TAIL.search(b.text):
+        joined = b.text
+        for m in (1, 2):
+            if k + m >= len(blocks) or blocks[k + m].kind != "para": return None
+            joined = joined + " " + blocks[k + m].text
+            if is_toc_line(joined): return m + 1, joined
+    return None
+
 def stage_toc_plain(blocks, log, toc_entries):
     """
-    Xác định các đoạn văn bản liên tiếp trong văn bản đầu vào mà có thể là mục lục (TOC) dựa trên các mẫu số và tiêu đề. Nếu tìm thấy một chuỗi dài các đoạn văn bản phù hợp, chúng sẽ được chuyển đổi thành một khối TOC và các mục TOC sẽ được lưu trữ trong danh sách toc_entries.
+    Xác định các đoạn văn bản liên tiếp (từ 8 dòng trở lên) là mục lục dạng text thường, tức là các dòng thỏa is_toc_line. Mỗi đoạn được thay bằng một khối "toc", các mục (chương, phần, mục) được lưu vào toc_entries để khôi phục heading về sau, và từng dòng bị loại bỏ được ghi vào nhật ký với lý do "toc_plain". Mục lục nhỏ ở đầu mỗi chương cũng được nhận diện ở đây nhưng không còn quyết định điểm cắt front matter.
     Args:
         blocks (list): Danh sách các khối văn bản đầu vào.
         log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
@@ -284,14 +358,17 @@ def stage_toc_plain(blocks, log, toc_entries):
     """
     out, i = [], 0
     while i < len(blocks):
-        j = i
-        while j < len(blocks) and blocks[j].kind == "para" and TOC_TAIL.search(blocks[j].text) and len(blocks[j].text) < 120:
-            j += 1
-        if j - i >= 8:
-            for b in blocks[i:j]:
-                e = toc_entry(b.text)
+        j, entries = i, []
+        while j < len(blocks):
+            hit = toc_line_at(blocks, j)
+            if hit is None: break
+            consumed, joined = hit
+            entries.append(joined); j += consumed
+        if len(entries) >= 8:
+            for joined in entries:
+                e = toc_entry(joined)
                 if e: toc_entries.append(e)
-            for b in blocks[i:j]: log.drop("toc_plain", b.text[:60], b.line)
+            for b in blocks[i:j]: log.drop("toc_plain", b.text, b.line)
             out.append(Block("toc", line=blocks[i].line)); i = j
         else:
             out.append(blocks[i]); i += 1
@@ -299,21 +376,36 @@ def stage_toc_plain(blocks, log, toc_entries):
 
 def stage_inject_headings(blocks, log, toc_entries):
     """
-    Thêm các tiêu đề từ mục lục (TOC) vào danh sách các khối văn bản đầu vào nếu số lượng tiêu đề hiện tại ít hơn 30% số lượng mục TOC. Nếu một tiêu đề từ TOC chưa xuất hiện trong văn bản và không phải là tiêu đề giả mạo, nó sẽ được thêm vào danh sách các khối văn bản với thông tin cấp độ và siêu dữ liệu tương ứng.
+    Khôi phục các heading bị converter làm mất bằng cách đối chiếu với các mục của mục lục (TOC). Mỗi mục TOC chưa có heading tương ứng sẽ được tạo từ dòng text trùng khớp đầu tiên (không có số trang ở cuối); các dòng trùng khớp về sau, hoặc có số trang, được coi là header chạy và bị loại bỏ. Heading mà converter đã tạo đúng được giữ nguyên và đánh dấu là đã có. Chỉ những heading không có trong TOC VÀ trông giống comment code (tiêu đề giả) mới bị hạ xuống thành đoạn văn. Các mục subsection dạng x.y.z được thêm nếu mục cha x.y có trong TOC.
     Args:
         blocks (list): Danh sách các khối văn bản đầu vào.
         log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
         toc_entries (list): Danh sách các mục TOC được tìm thấy.
     """
+    toc_entries = list(dict.fromkeys(toc_entries))          # chapter mini-TOCs repeat entries
     if not toc_entries: return blocks
-    n_head = sum(b.kind == "heading" for b in blocks)
-    if n_head >= 0.3 * len(toc_entries): return blocks
+    if len(toc_entries) < 10: return blocks
     want = {squash(f"{num} {title}"): (role, num, title) for role, num, title in toc_entries}
     want.update({squash(title): (role, num, title) for role, num, title in toc_entries if role != "section"})
+    titles = {squash(t) for _, _, t in toc_entries}
     done, out, injected = set(), [], 0
-    for b in blocks:
+    for b in blocks:                                         # headings the converter already got right
+        if b.kind == "heading":
+            raw = strip_md(b.text)
+            alt = re.sub(r"^Chapter\s+(?![IVXLC]+\b|\d)", "", raw)
+            hit0 = want.get(squash(raw)) or (want.get(squash(LEAD.sub("", raw))) if squash(LEAD.sub("", raw)) in titles else None) \
+                   or (want.get(squash(alt)) if squash(alt) in titles else None)
+            if hit0: done.add(hit0[1:])
+    skip_next = False
+    for idx, b in enumerate(blocks):
+        if skip_next: skip_next = False; continue
         if b.kind == "para":
             raw = clean_inline_html(strip_md(b.text))
+            nxt = blocks[idx + 1] if idx + 1 < len(blocks) else None
+            if (nxt is not None and nxt.kind == "para" and len(raw) < 80 and len(nxt.text) < 80
+                    and not want.get(squash(raw)) and want.get(squash(raw + " " + clean_inline_html(strip_md(nxt.text))))):
+                raw = raw + " " + clean_inline_html(strip_md(nxt.text)); skip_next = True      # heading wrapped over two lines
+                b = Block("para", raw, line=b.line)
             bare = re.sub(r"(?:\. ?){2,}.*$", "", raw)
             has_page = bool(re.search(r"\s\d{1,4}$", bare))
             key = squash(re.sub(r"\s+\d{1,4}$", "", bare))
@@ -335,8 +427,11 @@ def stage_inject_headings(blocks, log, toc_entries):
     if injected:                      # the converter's own headings were unreliable (e.g. '# comment' lines)
         fixed = []
         for b in out:
-            if b.kind == "heading" and not b.meta.get("injected") and squash(LEAD.sub("", strip_md(b.text))) not in want:
-                fixed.append(Block("para", "# " + strip_md(b.text), line=b.line)); log.note("heading_to_code_comment")
+            raw = strip_md(b.text) if b.kind == "heading" else ""
+            known = squash(raw) in want or squash(LEAD.sub("", raw)) in titles
+            fake = is_fake_heading(raw, NUMBERED.match(raw + " x")) or raw[:1].islower()
+            if b.kind == "heading" and not b.meta.get("injected") and not known and fake:        # only real code-comment lookalikes
+                fixed.append(Block("para", "# " + raw, line=b.line)); log.note("heading_to_code_comment")
             else: fixed.append(b)
         out = fixed
     return out
@@ -350,7 +445,7 @@ def stage_tables(blocks, log, lexicon, toc_entries):
         lexicon (dict): Từ điển để lưu trữ các tiêu đề từ mục lục.
         toc_entries (list): Danh sách các mục TOC được tìm thấy.
     """
-    out, toc_idx = [], []
+    out = []
     for b in blocks:
         if b.kind != "table": out.append(b); continue
         rows = table_rows(b)
@@ -393,7 +488,7 @@ def opening_match(text, phrases):
 
 def stage_front_matter(blocks, log, lexicon, cfg):
     """
-    Xác định và loại bỏ phần mở đầu (front matter) của sách dựa trên các tiêu đề và cụm từ mở đầu. Nếu tìm thấy một tiêu đề phù hợp với các cụm từ mở đầu trong danh sách cấu hình, tất cả các khối trước tiêu đề đó sẽ bị loại bỏ. Nếu không tìm thấy tiêu đề phù hợp, tất cả các khối trước vị trí cuối cùng của mục lục (TOC) sẽ bị loại bỏ. Các tiêu đề từ phần mở đầu sẽ được thêm vào từ điển lexicon.
+    Xác định và loại bỏ phần mở đầu (front matter) của sách. Chỉ cụm mục lục ĐẦU TIÊN (nằm trong 10% đầu tài liệu) mới được dùng để xác định điểm cắt: các khối mục lục cách nhau tối đa 80 khối được gộp thành một cụm, và cụm dừng lại khi gặp heading mở đầu chương hoặc phần. Các mục lục nhỏ ở đầu mỗi chương vẫn bị loại bỏ nhưng không làm dịch điểm cắt. Điểm cắt là heading mở đầu đầu tiên sau cụm mục lục, và không bao giờ vượt quá tỷ lệ tối đa trong cấu hình (front_matter_max_ratio_toc hoặc front_matter_max_ratio). Các tiêu đề trong phần bị cắt được thêm vào từ điển lexicon.
     Args:
         blocks (list): Danh sách các khối văn bản đầu vào.
         log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
@@ -401,25 +496,32 @@ def stage_front_matter(blocks, log, lexicon, cfg):
         cfg (dict): Cấu hình chứa các cụm từ mở đầu và tỷ lệ tối đa của phần mở đầu.
     """
     n = len(blocks)
-    toc_pos = [i for i, b in enumerate(blocks) if b.kind == "toc" and i < n * 0.25]
-    start_from = (toc_pos[-1] + 1) if toc_pos else 0
+    toc_all = [i for i, b in enumerate(blocks) if b.kind == "toc"]
+    cluster = []
+    if toc_all and toc_all[0] < n * 0.10:                  # the real TOC starts near the top
+        cluster = [toc_all[0]]
+        for i in toc_all[1:]:
+            opener = any(blocks[k].kind == "heading" and re.match(r"(chapter|part)\b|\d{1,2}$", strip_md(blocks[k].text), re.I)
+                         for k in range(cluster[-1] + 1, i))
+            if i - cluster[-1] <= 80 and not opener: cluster.append(i)    # same TOC, interleaved with page headers
+            else: break                                    # chapter-opening mini contents: not the book TOC
+    start_from = (cluster[-1] + 1) if cluster else 0
+    limit = min(n - 1, int(n * (cfg["front_matter_max_ratio_toc"] if cluster else cfg["front_matter_max_ratio"])) + 1)
     cut = 0
-    for i in range(start_from, int(n * 0.25) + 1):
+    for i in range(start_from, limit + 1):
         if blocks[i].kind == "heading" and opening_match(blocks[i].text, cfg["opening_phrases"]):
             cut = i; break
     else:
-        cut = start_from if toc_pos else 0
-    cap = cfg["front_matter_max_ratio_toc"] if toc_pos else cfg["front_matter_max_ratio"]
-    if cut > cap * n:                       # never cut a big chunk of the book on a guess
+        cut = start_from if cluster else 0
+    if cut > limit:                                        # never cut a big chunk of the book on a guess
         log.note("front_matter_cut_skipped")
-        cut = start_from if toc_pos else 0
-        if cut > cap * n: cut = 0
-    for b in blocks[:cut]:                      # harvest title lexicon from headings
+        cut = start_from if start_from <= limit else 0
+    for b in blocks[:cut]:                                 # harvest title lexicon from headings
         if b.kind == "heading":
             t = LEAD.sub("", strip_md(b.text)).strip()
             if t and not spaced_letters(t): lexicon.setdefault(squash(t), t)
     for b in blocks[:cut]:
-        if b.kind != "toc": log.drop("front_matter", b.text[:80], b.line)
+        if b.kind != "toc": log.drop("front_matter", b.text, b.line)
     return [b for b in blocks[cut:] if b.kind != "toc"]
 
 
@@ -432,15 +534,19 @@ CAPTION = re.compile(r"^(Listing|Figure|Table)\s+\d")
 CODE_IN_HEAD = re.compile(r"(\s=\s|==|\bimport\s|\bdef\s|>>>|\$\s|</?mark>|[{};]\s*$|\)\s*:\s*$|->|\bprint\(|\w\(.*,.*\))")
 def is_fake_heading(text, numbered):
     """
-    Xác định xem một tiêu đề có phải là tiêu đề giả mạo hay không dựa trên các tiêu chí sau:
-    1. Nếu tiêu đề đã được đánh số (numbered), nó không phải là tiêu đề giả mạo.
-    2. Nếu tiêu đề chứa nhiều hơn 16 từ, nó được coi là tiêu đề giả mạo.
-    3. Nếu tiêu đề chứa mã nguồn (theo mẫu CODE_IN_HEAD), nó được coi là tiêu đề giả mạo.
-    4. Nếu tiêu đề chứa nhiều hơn 6 từ, bắt đầu bằng chữ thường và không khớp với mẫu LABEL, nó được coi là tiêu đề giả mạo.
+    Xác định xem một tiêu đề có phải là tiêu đề giả mạo (do converter nâng code, comment, công thức hoặc câu văn thành heading) hay không dựa trên các tiêu chí sau:
+    0. Nếu tiêu đề không bắt đầu bằng chữ, số, dấu ngoặc kép cong, "#1" hoặc "__" (ví dụ "(comment)", ".T ...", "$ pip install"), nó được coi là tiêu đề giả mạo.
+    1. Nếu tiêu đề chứa ký hiệu toán học (∑, Θ, ∈, ...), nó được coi là tiêu đề giả mạo.
+    2. Nếu tiêu đề đã được đánh số (numbered), nó không phải là tiêu đề giả mạo.
+    3. Nếu tiêu đề chứa nhiều hơn 16 từ, nó được coi là tiêu đề giả mạo.
+    4. Nếu tiêu đề chứa mã nguồn (theo mẫu CODE_IN_HEAD), nó được coi là tiêu đề giả mạo.
+    5. Nếu tiêu đề chứa nhiều hơn 6 từ, bắt đầu bằng chữ thường và không khớp với mẫu LABEL, nó được coi là tiêu đề giả mạo.
     Args:
         text (str): Văn bản tiêu đề cần kiểm tra.
         numbered (bool): Cờ cho biết tiêu đề đã được đánh số hay chưa.
     """
+    if re.search(r"[\u2200-\u22ff\u0398\u03a3\u03a9]", text): return True        # math symbols
+    if not re.match(r"[A-Za-z0-9\u201c\u2018\u00ab]|#\d|_+[A-Za-z0-9]", text): return True   # '(comment)', '.T ...', '$ cmd'; curly quotes, '#1:' and '__init__' are fine
     if numbered: return False
     words = text.split()
     if len(words) > 16: return True
@@ -503,11 +609,11 @@ def repair_split_words(title, vocab):
 
 def stage_headings(blocks, log, lexicon, cfg):
     """
-    Xử lý các khối tiêu đề trong danh sách các khối văn bản đầu vào. Các tiêu đề sẽ được chuẩn hóa, kiểm tra xem có phải là tiêu đề giả mạo hay không, và nếu cần, sẽ được phân đoạn thành các từ hợp lệ dựa trên từ điển vocab. Các tiêu đề cũng sẽ được sửa chữa nếu có các từ bị tách ra. Kết quả là một danh sách các khối văn bản đã được xử lý với các tiêu đề hợp lệ.
+    Xử lý các khối tiêu đề trong danh sách các khối văn bản đầu vào. Các bước chính: (a) loại bỏ heading giả (comment code, câu văn, công thức, caption, header chạy lặp lại, số mục bị lặp); nếu cấp 1 của sách chủ yếu là số chương/nhãn thì mọi heading cấp 1 khác được coi là comment code; (b) ghép nhãn "Chapter N"/số chương với tên chương, cả khi tên chương đứng SAU hoặc TRƯỚC số chương, và khôi phục tiêu đề viết cách chữ bằng từ điển mục lục hoặc bằng từ vựng của chính cuốn sách; (c) chuẩn hóa chữ hoa/thường và loại bỏ trùng lặp "Chapter N: ..." ; (d) gán cấp: Part=1, Chapter=2, mục x.y=3, mục x.y.z=4, tiêu đề không đánh số theo cấp markdown gốc.
     Args:
         blocks (list): Danh sách các khối văn bản đầu vào.
         log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
-        lexicon (dict): Từ điển để lưu trữ các tiêu đề từ phần mở đầu.
+        lexicon (dict): Từ điển để lưu trữ các tiêu đề từ phần mở đầu và mục lục.
         cfg (dict): Cấu hình chứa các từ được bảo lưu và các cài đặt khác.
     """
     pres = set(cfg["preserve_words"])
@@ -528,6 +634,7 @@ def stage_headings(blocks, log, lexicon, cfg):
         top, n = c.most_common(1)[0]
         if n >= 3 and not top.islower() and not top.istitle(): surface[lw] = top      # APIs, JSON, HTTP
     def resolve(text):
+        """Khôi phục một tiêu đề viết cách chữ bằng từ điển mục lục, nếu không có thì tách từ bằng từ vựng của chính cuốn sách."""
         hit = lexicon.get(squash(text))
         if hit and (spaced_letters(text) or hit != text): return hit
         if spaced_letters(text):
@@ -542,6 +649,9 @@ def stage_headings(blocks, log, lexicon, cfg):
         return text
 
     # 3a. non-headings in disguise, echoes of running headers
+    lvl1 = [info[id(b)][0] for b in heads if b.level == 1]
+    lvl1_labels = sum(1 for t in lvl1 if BARE.match(t) or LABEL.match(t))
+    lvl1_is_labels = len(lvl1) >= 5 and lvl1_labels / len(lvl1) >= 0.5      # '# 2', '# Chapter 3' ...
     stage, seen_num = [], set()
     for b in blocks:
         if b.kind != "heading": stage.append(b); continue
@@ -556,6 +666,9 @@ def stage_headings(blocks, log, lexicon, cfg):
             seen_num.add(k)
         if squash(text) in set(cfg["callout_labels"]):
             stage.append(Block("para", f"**~~{text}~~**", line=b.line)); continue
+        if lvl1_is_labels and b.level == 1 and not (BARE.match(text) or LABEL.match(text)):
+            stage.append(Block("para", "# " + text, line=b.line, meta={"was_heading": True}))   # code comment
+            log.note("heading_to_code_comment"); continue
         prev = stage[-1] if stage else None
         if (text.endswith("!") and prev is not None and prev.kind == "para" and prev.text.rstrip().endswith(":")
                 and not LABEL.match(text) and not BARE.match(text)):
@@ -571,7 +684,7 @@ def stage_headings(blocks, log, lexicon, cfg):
         stage.append(b)
 
     # 3b. label + title merge, roles
-    out, i = [], 0
+    out, i, first_chapter_seen = [], 0, False
     while i < len(stage):
         b = stage[i]
         if b.kind != "heading": out.append(b); i += 1; continue
@@ -586,6 +699,9 @@ def stage_headings(blocks, log, lexicon, cfg):
                 title = resolve(nxt.meta["text"]); i += 1
             elif nxt is not None and nxt.kind == "para" and re.fullmatch(r"\*\*[^*]{2,80}\*\*", nxt.text):
                 title = resolve(clean_inline_html(strip_md(nxt.text))); i += 1      # title delivered as bold paragraph
+            if not title and out and out[-1].kind == "heading":                    # title printed BEFORE the number
+                pm = re.match(r"^Chapter\s+(?![IVXLC]+\b|\d)(.+)$", out[-1].meta.get("text", ""))
+                if pm: title = resolve(pm.group(1)); out.pop()
             full = f"{label} {num}" + (f": {title}" if title else "")
             b.meta.update(text=full, role="part" if label in ("Part", "Project") else "chapter")
         elif m:
@@ -594,7 +710,19 @@ def stage_headings(blocks, log, lexicon, cfg):
         else:
             b.meta["text"] = resolve(t)
             if b.meta["display"]: b.meta["role"] = "chapter"     # display-font title, e.g. Preface
+            elif not first_chapter_seen and re.match(r"(?i)(foreword|preface|introduction)\b", b.meta["text"]):
+                b.meta["role"] = "chapter"                       # front-matter titles before the first chapter
+        if b.meta.get("role") == "chapter" and (m or bare): first_chapter_seen = True
         out.append(b); i += 1
+
+    seen_ch, dedup = set(), []
+    for b in out:
+        if b.kind == "heading" and b.meta.get("role") in ("part", "chapter") and ":" in b.meta["text"]:
+            k = squash(b.meta["text"])
+            if k in seen_ch: log.drop("duplicate_chapter_heading", b.meta["text"], b.line); continue
+            seen_ch.add(k)
+        dedup.append(b)
+    out = dedup
 
     # 3c. canonical casing across variants of the same heading
     groups = collections.defaultdict(list)
@@ -657,17 +785,20 @@ CODE_START = re.compile(
 PROSE4 = re.compile(r"\b[a-z]{3,} [a-z]{3,} [a-z]{3,} [a-z]{3,}\b")
 BOLD_INLINE = re.compile(r"(?<!\S)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\S)")
 
+CONV_TAGS = re.compile(r"</?(?:mark|u|sup|sub|br)\s*/?>")
 def is_code_line(s):
     """
-    Xác định xem một dòng văn bản có phải là dòng mã nguồn hay không dựa trên các tiêu chí sau:
-    1. Nếu dòng bắt đầu bằng "Listing" hoặc kết thúc bằng dấu chấm, dấu chấm than hoặc dấu hỏi và chứa ít nhất bốn từ liên tiếp, nó không được coi là dòng mã nguồn.
-    2. Nếu dòng khớp với mẫu CODE_START, nó được coi là dòng mã nguồn trừ khi nó bắt đầu bằng "# " và chứa ít nhất bốn từ liên tiếp và có nhiều hơn 14 từ.
-    3. Nếu dòng khớp với mẫu "_[^_].*_", nó không được coi là dòng mã nguồn.
-    4. Nếu tỷ lệ ký tự đặc biệt trong dòng lớn hơn hoặc bằng 0.14 và dòng có ít nhất 8 ký tự và không chứa ít nhất bốn từ liên tiếp, nó được coi là dòng mã nguồn.
+    Xác định xem một dòng văn bản có phải là dòng mã nguồn hay không. Trước khi kiểm tra, các thẻ do converter chèn vào (<mark>, <u>, <sup>, <sub>, <br>) được bỏ đi để chúng không bị tính như ký hiệu code. Các tiêu chí:
+    1. Nếu dòng bắt đầu bằng "Listing" hoặc kết thúc bằng dấu câu và chứa ít nhất bốn từ liên tiếp, nó không được coi là dòng mã nguồn.
+    2. Nếu dòng khớp với mẫu CODE_START, nó được coi là dòng mã nguồn trừ khi nó giống một câu văn dài.
+    3. Nếu dòng được bao bởi dấu gạch dưới (in nghiêng), hoặc có dạng công thức với biến in nghiêng bên trái dấu bằng (ví dụ "_C_ = ..."), nó không được coi là dòng mã nguồn.
+    4. Nếu tỷ lệ ký tự đặc biệt lớn hơn hoặc bằng 0.14, dòng có ít nhất 8 ký tự và không chứa bốn từ liên tiếp, nó được coi là dòng mã nguồn.
     Args:
         s (str): Dòng văn bản cần kiểm tra.
     """
+    s = CONV_TAGS.sub("", s)                 # converter markup must not count as code symbols
     s0 = BOLD_INLINE.sub(r"\1", s)
+    if re.match(r"^_[A-Za-z][A-Za-z0-9]*_\s*=", s0): return False        # '_C_ = 5/9 ...' italic variable: a formula, not code
     if s0.startswith("Listing") or s0.endswith((".", "!", "?")) and PROSE4.search(s0) : return False
     if CODE_START.match(s0):
         return not (s0.startswith("# ") is False and PROSE4.search(s0) and len(s0.split()) > 14)
@@ -694,7 +825,7 @@ def classify_fenced(text):
 
 def stage_code(blocks, log, cfg):
     """
-    Xử lý các khối mã nguồn trong danh sách các khối văn bản đầu vào. Các khối mã nguồn được xác định dựa trên các tiêu chí như fenced code blocks, các dòng văn bản có định dạng đặc biệt hoặc các đoạn văn bản có tỷ lệ ký tự đặc biệt cao. Các khối mã nguồn sẽ được phân loại và xử lý để đảm bảo rằng chúng được định dạng đúng cách và có ngôn ngữ lập trình phù hợp.
+    Xử lý các khối mã nguồn. Khối có fence do converter tạo ra được phân loại bằng classify_fenced: văn bản OCR của hình vẽ bị loại bỏ (ghi vào nhật ký), phương trình toán được chuyển thành đoạn văn, phần còn lại giữ là code. Các đoạn văn giống code được bọc fence, các dòng liên tiếp được ghép vào một khối, chú thích tên file ("_base.html_") được tách khỏi code. Cuối cùng gỡ các thẻ <mark>/<u> trong code, gắn cờ "flattened" cho khối code mất xuống dòng ở nguồn và gán ngôn ngữ (python, pycon, console).
     Args:
         blocks (list): Danh sách các khối văn bản đầu vào.
         log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
@@ -724,7 +855,7 @@ def stage_code(blocks, log, cfg):
         else:
             out.append(b)
     for b in out:
-        if b.kind == "code": b.text = re.sub(r"</?mark>", "", b.text)
+        if b.kind == "code": b.text = re.sub(r"</?(?:mark|u)>", "", b.text)
         if b.kind == "code" and b.meta.get("flattened"):
             b.meta["flattened"] = b.meta["n"] == 1 and len(b.text) > 60 and "\n" not in b.text
         if b.kind == "code" and not b.meta.get("lang"):
@@ -785,7 +916,7 @@ def is_figure_text(t):
 
 def stage_page_noise(blocks, log):
     """
-    Xử lý các khối văn bản để loại bỏ các đoạn văn bản không mong muốn như tiêu đề chạy, chân trang, URL, văn bản hình ảnh và các đoạn văn bản lặp lại. Các đoạn văn bản sẽ được kiểm tra dựa trên các tiêu chí như độ dài, tần suất xuất hiện, định dạng in nghiêng hoặc in đậm, và các mẫu regex cụ thể. Các đoạn văn bản không mong muốn sẽ bị loại bỏ khỏi danh sách khối văn bản đầu vào.
+    Xử lý các khối văn bản để loại bỏ nhiễu do ngắt trang: số trang đứng riêng, dòng "Contents" lặp lại, header/footer chạy (in đậm, in nghiêng, IN HOA, dòng "Chapter N ...", bản quyền, URL), dòng lặp lại tiêu đề đã có, tiền tố header IN HOA dính vào đầu đoạn văn và văn bản OCR của hình vẽ. Khóa so sánh dùng số trang đã chuẩn hóa nhưng giữ nguyên số mục dạng 1.9, nên "1.9. Exercises" và "2.8. Exercises" không bị coi là cùng một header. Các dòng bị loại bỏ được ghi vào nhật ký.
     Args:
         blocks (list): Danh sách các khối văn bản đầu vào.
         log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
@@ -793,9 +924,10 @@ def stage_page_noise(blocks, log):
     paras = [b for b in blocks if b.kind == "para"]
     for b in paras: b.meta["m"] = clean_inline_html(b.text)
     def key_of(text):
+        """Trả về khóa chuẩn hóa của một dòng có số trang ở đầu hoặc cuối (header chạy); trả về None nếu không phải."""
         for rx in (ADORN_A, ADORN_B):
             m = rx.match(text)
-            if m and len(text) <= 70: return squash(strip_md(m["t"]))
+            if m and len(text) <= 70 and not re.search(r"[=()\[\]{}:;]", m["t"]): return squash(strip_md(m["t"]))   # 'index = 0' is code
         return None
     key_count = collections.Counter(k for b in paras if (k := key_of(b.meta["m"])))
     verbatim = collections.Counter(strip_md(b.meta["m"]) for b in paras if len(b.meta["m"]) <= 50)
@@ -814,6 +946,7 @@ def stage_page_noise(blocks, log):
         k = key_of(t)
         base = squash(LEAD.sub("", re.sub(r"\s+\**\d{1,4}\**$", "", strip_md(t))))
         if re.fullmatch(r"\d{1,4}", t): log.drop("page_number", t, b.line); continue
+        if re.fullmatch(r"(?i)\**contents\**", t.strip()): log.drop("running_header_contents", t, b.line); continue
         if k and key_count[k] >= 3:     log.drop("running_header_repeat", t, b.line); continue
         italic = bool(re.fullmatch(r"_[^_].*_", t))
         caps_line = bool(CAPS_HDR.match(strip_md(t)))
@@ -887,28 +1020,51 @@ def stage_html(blocks, log):
 
 def stage_drop_sections(blocks, log, cfg):
     '''
-    Loại bỏ các phần không mong muốn từ danh sách các khối văn bản dựa trên các quy tắc được cung cấp trong cấu hình. Các quy tắc này xác định các cụm từ cần loại bỏ, cũng như các điều kiện bổ sung như việc loại bỏ chính xác hay loại bỏ đến cuối phần. Nếu một khối văn bản là tiêu đề và khớp với một trong các cụm từ cần loại bỏ, tất cả các khối văn bản tiếp theo sẽ bị bỏ qua cho đến khi gặp một tiêu đề có cấp độ bằng hoặc thấp hơn cấp độ của tiêu đề bị bỏ qua. Các khối văn bản đã được xử lý sẽ được trả về.
+    Loại bỏ các phần không mong muốn (lời cảm ơn, giới thiệu tác giả, chỉ mục...) dựa trên các quy tắc trong cấu hình. Một phần bắt đầu từ heading khớp quy tắc và kết thúc ở heading tiếp theo có cấp bằng hoặc cao hơn. Quy tắc "to_end" (loại đến hết sách) chỉ có hiệu lực ở 30% cuối sách (drop_to_end_min_position); ở nửa đầu sách, ví dụ "About the Author" nằm trước Part I, chỉ loại đúng phần đó. Có thêm một giới hạn an toàn: phần khớp quy tắc nhưng lớn hơn drop_section_max_ratio tổng độ dài sách sẽ được GIỮ LẠI và ghi vào nhật ký, vì gần như chắc chắn là do thiếu heading kết thúc.
     Args:
         blocks (list): Danh sách các khối văn bản đầu vào.
         log (Audit): Đối tượng Audit để ghi lại các hành động loại bỏ.
-        cfg (dict): Cấu hình chứa các quy tắc loại bỏ phần.
+        cfg (dict): Cấu hình chứa các quy tắc loại bỏ phần và các giới hạn an toàn.
     '''
     rules = [(squash(r["phrase"]), r.get("exact", False), r.get("to_end", False)) for r in cfg["drop_sections"]]
     if cfg["drop_further_reading"]: rules.append((squash("further reading"), False, False))
-    out, skip, skip_level, to_end = [], False, 0, False
-    for b in blocks:
+    n = len(blocks)
+    total = sum(len(b.text) for b in blocks) or 1
+    out, i = [], 0
+    while i < n:
+        b = blocks[i]
+        rule = None
         if b.kind == "heading":
             s = squash(LEAD.sub("", b.text))
-            if skip and not to_end and b.level <= skip_level: skip = False
-            for ph, exact, end in rules:
-                if (s == ph) if exact else s.startswith(ph):
-                    skip, skip_level, to_end = True, b.level, end; break
-        if skip: log.drop("dropped_section", b.text if b.kind == "heading" else b.text[:80], b.line, b.meta.get("end"))
-        else: out.append(b)
+            rule = next((r for r in rules if ((s == r[0]) if r[1] else s.startswith(r[0]))), None)
+        if rule is None:
+            out.append(b); i += 1; continue
+        to_end = rule[2] and i >= cfg["drop_to_end_min_position"] * n      # 'to_end' only makes sense in the back matter
+        j = n if to_end else i + 1
+        while j < n and not to_end and not (blocks[j].kind == "heading" and blocks[j].level <= b.level): j += 1
+        size = sum(len(x.text) for x in blocks[i:j])
+        if size > cfg["drop_section_max_ratio"] * total:
+            log.keep("dropped_section_skipped", f"{b.text} ({size / total:.0%} of the book)", b.line)
+            out.append(b); i += 1; continue
+        for x in blocks[i:j]: log.drop("dropped_section", x.text, x.line, x.meta.get("end"))
+        i = j
     return out
 
 
+
 # -------------------------------------------------------- render + outline --
+def normalize_levels(blocks):
+    """
+    Chuẩn hóa cấp độ heading để cấp nông nhất đang dùng luôn là 1. Sách không có Part thì Chapter ở cấp 2, nếu không dịch lên thì bộ tách markdown cấu hình cho "#", "##", "###" sẽ gần như không tìm thấy heading nào và chỉ trả về rất ít chunk.
+    Args:
+        blocks (list): Danh sách các khối văn bản đầu vào.
+    """
+    used = sorted({b.level for b in blocks if b.kind == "heading"})
+    mp = {lv: k + 1 for k, lv in enumerate(used)}
+    for b in blocks:
+        if b.kind == "heading": b.level = mp[b.level]
+    return blocks
+
 def render(blocks):
     '''
     Chuyển đổi danh sách các khối văn bản thành một chuỗi văn bản Markdown. Mỗi khối văn bản sẽ được chuyển đổi dựa trên loại của nó: tiêu đề sẽ được chuyển đổi thành định dạng tiêu đề Markdown, khối mã nguồn sẽ được đặt trong cặp dấu ``` với ngôn ngữ tương ứng, và các khối callout sẽ được định dạng với ký hiệu > và nhãn tương ứng. Các khối văn bản khác sẽ được giữ nguyên. Kết quả cuối cùng là một chuỗi văn bản Markdown được nối từ các khối văn bản đã xử lý.
@@ -962,7 +1118,7 @@ def retention(src_text, out_text, audit):
 
 def qa(chars_in, text_out, blocks, items, audit, cfg, src_text=""):
     """
-    Thực hiện kiểm tra chất lượng (QA) trên văn bản đầu ra đã được xử lý. Các kiểm tra bao gồm việc xác định các dòng bị thiếu, tỷ lệ ký tự bị loại bỏ, số lượng tiêu đề theo cấp độ, số lượng phần trống, số lượng phần quá lớn, số lượng dòng nhiễu còn lại, số lượng tiêu đề có khoảng cách chữ cái, số lượng khối mã nguồn và các cảnh báo khác dựa trên các tiêu chí được cung cấp trong cấu hình. Kết quả QA sẽ được trả về dưới dạng một từ điển chứa trạng thái, cảnh báo và các chỉ số.
+    Thực hiện kiểm tra chất lượng (QA) trên văn bản đầu ra đã được xử lý. Các kiểm tra bao gồm: dòng nguồn bị mất mà không có lý do trong nhật ký, tỷ lệ ký tự bị loại bỏ, một lý do loại bỏ chiếm quá 10% nguồn (nghi cắt quá mức), quá ít heading cấp 1-3 so với độ dài sách (bộ tách markdown sẽ cho rất ít chunk), số lượng heading theo cấp độ, phần trống, phần quá lớn, dòng nhiễu còn sót, tiêu đề viết cách chữ chưa khôi phục, khối code mất xuống dòng, heading quá dài. Tài liệu ngắn (dưới 60.000 ký tự) không bị FAIL vì thiếu cấu trúc chương. Kết quả trả về là một từ điển chứa trạng thái (PASS, WARN, FAIL), cảnh báo và các chỉ số.
     Args:
         chars_in (int): Số lượng ký tự trong văn bản đầu vào.
         text_out (str): Văn bản đầu ra đã được xử lý.
@@ -998,6 +1154,18 @@ def qa(chars_in, text_out, blocks, items, audit, cfg, src_text=""):
     if m["flattened_code_blocks"]: w.append(f"{m['flattened_code_blocks']} code blocks had no line breaks in the source (structure not recoverable)")
     m["unknown_html_tags"] = len(re.findall(r"<[a-z]+>", re.sub(r"```.*?```", "", text_out, flags=re.S)))
     m["audit_counts"] = dict(audit.counts)
+    NOISE = ("page_number", "watermark", "running_")
+    for reason, ch in audit.chars.items():
+        share = ch / max(1, chars_in)
+        if share > 0.10 and not reason.startswith(NOISE):
+            w.append(f"'{reason}' removed {share:.0%} of the source - possible over-cut, check dropped.jsonl")
+    if audit.counts.get("dropped_section_skipped"):
+        kept = [it["text"] for it in audit.items if it["reason"] == "dropped_section_skipped"]
+        w.append(f"{len(kept)} section(s) matching a drop rule were KEPT because they are too large (missing end heading?): " + "; ".join(kept)[:200])
+    split_pts = sum(1 for i in items if i["level"] <= 3)
+    m["split_points_levels_1_3"] = split_pts
+    if len(text_out) / max(1, split_pts) > 25000:
+        w.append(f"only {split_pts} headings at levels 1-3 for {len(text_out):,} chars - a markdown header splitter will give very few chunks")
     long_h = sum(1 for i in items if len(i["title"].split()) > 12)
     m["long_headings"] = long_h
     if items and long_h / len(items) > 0.05: w.append(f"{long_h} headings have >12 words - code/sentences promoted to headings?")
@@ -1037,16 +1205,19 @@ def profile(text):
 
 # -------------------------------------------------------------- pipeline ---
 def run(text, cfg):
-    '''
-    Chạy toàn bộ quy trình làm sạch văn bản đầu vào. Quy trình này bao gồm các bước như loại bỏ watermark, chuẩn hóa văn bản, phân tích cú pháp, xử lý bảng, mục lục, thông tin đầu sách, tiêu đề, callouts, nhiễu trang, mã nguồn, ghép nối các đoạn văn bản và cuối cùng là tạo ra văn bản Markdown đã được làm sạch cùng với các mục lục và báo cáo QA.
+    """
+    Chạy toàn bộ quy trình làm sạch văn bản đầu vào theo thứ tự: loại watermark, chuẩn hóa, phân tích thành khối, xử lý bảng, chỉ mục cuối sách, mục lục dạng text, front matter, khôi phục heading từ mục lục, chuẩn hóa heading, callout, nhiễu trang, mã nguồn, nối đoạn bị ngắt trang, dọn HTML, loại các mục không cần (lời cảm ơn, giới thiệu tác giả...), bỏ phần dư trước heading đầu tiên, chuẩn hóa cấp heading rồi render Markdown, tạo outline và báo cáo QA.
     Args:
         text (str): Văn bản đầu vào cần làm sạch.
         cfg (dict): Cấu hình chứa các cài đặt liên quan đến quy trình làm sạch.
-    '''
+    Returns:
+        tuple: (out, items, report, audit) gồm văn bản Markdown đã làm sạch, outline, báo cáo QA và nhật ký loại bỏ.
+    """
     audit, lexicon, toc_entries = Audit(), {}, []
     t = strip_watermarks(normalize(text), audit)
     blocks = parse(t)
     blocks = stage_tables(blocks, audit, lexicon, toc_entries)
+    blocks = stage_index_entries(blocks, audit)
     blocks = stage_toc_plain(blocks, audit, toc_entries)
     blocks = stage_front_matter(blocks, audit, lexicon, cfg)
     blocks = stage_inject_headings(blocks, audit, toc_entries)
@@ -1057,6 +1228,11 @@ def run(text, cfg):
     blocks = stage_join(blocks, audit)
     blocks = stage_html(blocks, audit)      # after join so PDF hyphenation across lines is repaired
     blocks = stage_drop_sections(blocks, audit, cfg)
+    k = next((i for i, b in enumerate(blocks) if b.kind == "heading"), len(blocks))
+    if 0 < k and sum(len(b.text) for b in blocks[:k]) < 800:     # stray TOC/header lines above the first heading
+        for b in blocks[:k]: audit.drop("preamble", b.text, b.line)
+        blocks = blocks[k:]
+    blocks = normalize_levels(blocks)
     out = render(blocks)
     items = outline(blocks)
     return out, items, qa(len(t), out, blocks, items, audit, cfg, t), audit
@@ -1124,4 +1300,3 @@ def process(path, outdir, cfg):
     with open(base + ".dropped.jsonl", "w", encoding="utf-8") as f:
         for it in audit.items: f.write(json.dumps(it, ensure_ascii=False) + "\n")
     return name, out, report
-

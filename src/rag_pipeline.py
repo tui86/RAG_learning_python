@@ -43,7 +43,7 @@ class RAG_System:
             chunks, sources = self.text_splitter.split_markdown(texts, names, self.graphRAG)
         else:
             loader = self.loader if folder_path is None else ReadData(folder_path)
-            texts, names = loader.read_pdf_as_markdown()
+            texts, names = loader.read_pdf_as_markdown(max_workers=4)
             texts = [cleanbook.clean_markdown(text, name) for text, name in zip(texts, names)]
             chunks, sources = self.text_splitter.split_texts(texts, names)
             self.retriever.build_index(chunks, sources)
